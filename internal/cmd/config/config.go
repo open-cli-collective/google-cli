@@ -78,8 +78,8 @@ func newShowCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "show",
 		Short: "Display configuration status",
-		Long: `Display non-secret configuration status (§1.6): keyring backend,
-credential ref, whether the OAuth token is present, and the OAuth client JSON
+		Long: `Display non-secret configuration status (§1.6) of the profile named
+by --profile: keyring backend, credential ref, whether the OAuth token is present, and the OAuth client JSON
 (deployment material) by path + presence + fingerprint. The token value is
 never shown. --verbose inlines the OAuth client JSON contents.`,
 		Args: cobra.NoArgs,
@@ -108,8 +108,8 @@ func newClearCommand() *cobra.Command {
 	var all, dryRun bool
 	cmd := &cobra.Command{
 		Use:   "clear",
-		Short: "Remove the stored OAuth token (active profile)",
-		Long: `Remove the stored OAuth token under the active credential_ref,
+		Short: "Remove the stored OAuth token of the --profile profile",
+		Long: `Remove the stored OAuth token of the profile named by --profile,
 forcing re-authentication (§1.7). --all also removes config.yml and the Drive
 metadata cache. --dry-run reports what would be removed without removing it.
 The OAuth client JSON (deployment material) is never removed.`,
@@ -126,8 +126,8 @@ The OAuth client JSON (deployment material) is never removed.`,
 // showStatus is the §1.6 non-secret view: never the token value, not even a
 // masked prefix.
 type showStatus struct {
+	Profile                string   `json:"profile"`
 	CredentialRef          string   `json:"credential_ref"`
-	CredentialRefSource    string   `json:"credential_ref_source,omitempty"`
 	Backend                string   `json:"backend"`
 	BackendSource          string   `json:"backend_source"`
 	KeyringBackend         string   `json:"keyring_backend,omitempty"` // selector from config.yml (keyring.backend)
@@ -162,15 +162,15 @@ func runShow(jsonOut, verbose bool) error {
 	backend, src := st.Backend()
 	clientPath := cfg.OAuthClientPathForRef(st.Ref())
 	status := showStatus{
-		CredentialRef:       st.Ref(),
-		CredentialRefSource: string(st.RefSource()),
-		Backend:             string(backend),
-		BackendSource:       string(src),
-		KeyringBackend:      cfg.Keyring.Backend, // selector value from config.yml; "" if unset
-		OAuthTokenPresent:   hasTok,
-		OAuthClientPath:     config.ShortenPath(clientPath),
-		OAuthClientPresent:  false,
-		GrantedScopes:       cfg.GrantedScopesForRef(st.Ref()),
+		Profile:            st.ProfileName(),
+		CredentialRef:      st.Ref(),
+		Backend:            string(backend),
+		BackendSource:      string(src),
+		KeyringBackend:     cfg.Keyring.Backend, // selector value from config.yml; "" if unset
+		OAuthTokenPresent:  hasTok,
+		OAuthClientPath:    config.ShortenPath(clientPath),
+		OAuthClientPresent: false,
+		GrantedScopes:      cfg.GrantedScopesForRef(st.Ref()),
 	}
 	if backend == credstore.BackendFile {
 		status.PassphraseSource = keychain.PassphraseSource(st.Service())
@@ -189,7 +189,8 @@ func runShow(jsonOut, verbose bool) error {
 		return output.JSONStdout(status)
 	}
 
-	fmt.Printf("Credential ref:      %s (via %s)\n", status.CredentialRef, keychain.DescribeRefSource(st.RefSource()))
+	fmt.Printf("Profile:             %s\n", status.Profile)
+	fmt.Printf("Credential ref:      %s\n", status.CredentialRef)
 	fmt.Printf("Backend:             %s (%s)\n", status.Backend, status.BackendSource)
 	if status.KeyringBackend != "" {
 		fmt.Printf("keyring.backend:     %s (config.yml)\n", status.KeyringBackend)
@@ -212,7 +213,7 @@ func runShow(jsonOut, verbose bool) error {
 	}
 	if !status.OAuthTokenPresent || !status.OAuthClientPresent {
 		fmt.Println()
-		fmt.Println("Run 'gro init' to complete setup.")
+		fmt.Printf("Run '%s --profile %s init' to complete setup.\n", config.ProductName(), status.Profile)
 	}
 	return nil
 }
@@ -238,7 +239,7 @@ func runTest(cmd *cobra.Command, _ []string) error {
 		_ = st.Close()
 		fmt.Println("  OAuth token: Not found")
 		fmt.Println()
-		fmt.Println("Run 'gro init' to authenticate.")
+		fmt.Printf("Run '%s --profile %s init' to authenticate.\n", config.ProductName(), st.ProfileName())
 		return fmt.Errorf("no OAuth token found")
 	}
 	_ = st.Close()
@@ -249,7 +250,7 @@ func runTest(cmd *cobra.Command, _ []string) error {
 		fmt.Println("  Token valid: FAILED")
 		fmt.Println()
 		fmt.Println("Token may be expired or revoked.")
-		fmt.Println("Run 'config clear' then 'gro init' to re-authenticate.")
+		fmt.Println("Run 'config clear' then 'init' with the same --profile to re-authenticate.")
 		return fmt.Errorf("creating client: %w", err)
 	}
 	fmt.Println("  Token valid: OK")
@@ -382,7 +383,11 @@ func runClear(all, dryRun bool) error {
 
 	fmt.Println()
 	fmt.Println("Note: the OAuth client JSON (deployment material) is not removed.")
-	fmt.Println("Run 'gro init' to re-authenticate.")
+	if all {
+		fmt.Printf("config.yml held the profiles: add one with '%s profiles add <name>', then '%s --profile <name> init'.\n", config.ProductName(), config.ProductName())
+	} else {
+		fmt.Println("Run 'init' with the same --profile to re-authenticate.")
+	}
 	return nil
 }
 

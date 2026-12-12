@@ -17,10 +17,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"golang.org/x/oauth2"
 
 	"github.com/open-cli-collective/google-cli/internal/config"
@@ -28,7 +28,7 @@ import (
 
 // KeyOAuthToken is gro's single bundle key (§1.3). The migration renames the
 // historical keychain account "oauth_token" into this same key under the
-// resolved credential_ref.
+// selected profile's credential ref.
 const KeyOAuthToken = "oauth_token" //nolint:gosec // G101: a bundle key name, not a credential
 
 // allowedKeys is gro's §1.5.2 allowlist: exactly the one bundle key.
@@ -38,24 +38,31 @@ var allowedKeys = []string{KeyOAuthToken}
 // wrapper of credstore.ErrNotFound). Name retained for existing callers.
 var ErrTokenNotFound = errors.New("no token found in secure storage")
 
-// Store is an open handle to gro's credential bundle. Construct with one of
-// the Open* functions, always Close. It carries the resolved ref so callers
-// can report it in `config show` / errors without re-deriving it (the ref is
-// not secret — §1.12).
+// Store is an open handle to one profile's credential bundle. Construct with
+// one of the Open* functions, always Close. It carries the resolved ref so
+// callers can report it in `config show` / errors without re-deriving it (the
+// ref is not secret — §1.12).
 type Store struct {
-	cs        *credstore.Store
-	service   string
-	profile   string
-	ref       string
-	refSource config.RefSource
+	cs      *credstore.Store
+	service string
+	profile string // credstore profile segment
+	name    string // configured profile name (differs from profile after a rename)
+	ref     string
 }
 
-// Open resolves the authoritative credential_ref from config.yml (§1.3 — the
-// service/profile are parsed, never assumed), opens the backing credstore,
-// and runs the one-time legacy migration (§1.8) before returning. Used by all
-// real API commands AND `config test` (the smoke check must surface
-// migration/conflicts exactly as a real command would). A legacy-vs-keyring
-// conflict surfaces here as a §1.8 error.
+// ErrNoProfile is a keyring open with no profile selected: the command was
+// not run with --profile (or is exempt and should not touch an account).
+// There is no default profile to fall back to.
+var ErrNoProfile = &profile.UsageError{
+	Msg:    "no profile selected: this command needs --profile <name>; there is no default profile",
+	Remedy: "`profiles list` names them",
+}
+
+// Open opens the selected profile's credential store (see Select) and runs
+// the one-time legacy migration (§1.8) when it applies. Used by all real API
+// commands AND `config test` (the smoke check must surface migration
+// conflicts exactly as a real command would). A legacy-vs-keyring conflict
+// surfaces here as a §1.8 error.
 func Open() (*Store, error) { return open(false, true) }
 
 // OpenForMigrationOverwrite is Open with the §1.8 `--overwrite` resolution: a
@@ -70,108 +77,82 @@ func OpenForMigrationOverwrite() (*Store, error) { return open(true, true) }
 func OpenNoMigrate() (*Store, error) { return open(false, false) }
 
 func open(overwrite, runMigration bool) (*Store, error) {
+	sel, ok := Selected()
+	if !ok {
+		return nil, ErrNoProfile
+	}
 	cfg, err := config.LoadConfigForRuntime()
 	if err != nil {
 		return nil, err
 	}
-	runMigration = applyCredentialRefOverride(cfg, runMigration)
-	return openWith(cfg, overwrite, runMigration)
+	return openWith(cfg, sel, overwrite, runMigration && legacyTarget(sel.Ref))
 }
 
-// applyCredentialRefOverride applies the per-invocation profile override
-// to cfg in place and returns the effective runMigration decision. A
-// --profile flag or <SERVICE>_CREDENTIAL_REF env (precedence: flag > env > config)
-// selects the ref for this process, so concurrent processes can each target a
-// different account without racing on the shared config.yml. A present override
-// also FORCES runMigration=false: the one-time §1.8 migration only ever targets
-// the configured/default ref (running it against an arbitrary ref could write
-// the default's legacy data under the wrong service/profile — the same reason
-// OpenRef skips it). With no override, cfg is untouched and the caller's
-// runMigration is returned unchanged. Split out of open() so this
-// safety-critical swap+suppression is directly testable without
-// config.LoadConfigForRuntime or a real keyring.
-func applyCredentialRefOverride(cfg *config.Config, runMigration bool) bool {
-	if ref, source, overridden := effectiveRef(cfg.CredentialRef); overridden {
-		cfg.CredentialRef = ref
-		cfg.SetCredentialRefSource(source)
-		return false
-	}
-	return runMigration
+// LegacySegment is the only credential segment the one-time §1.8 migration
+// writes to. The legacy token (macOS login Keychain item, Secret Service
+// item, token.json) predates profiles: it was the single account the CLI
+// had, which became the profile `default`. Migrating it into any other
+// profile could put one account's token under another's name, so a command
+// run as any other profile never runs the migration.
+const LegacySegment = "default"
+
+func legacyTarget(ref string) bool {
+	_, segment, err := credstore.ParseRef(ref)
+	return err == nil && segment == LegacySegment
 }
 
-// CredentialRefEnvVar is the per-invocation credential-ref override env var
-// (e.g. "GOOGLE_READONLY_CREDENTIAL_REF"). It is derived from gro's service so
-// it always tracks the same <SERVICE>_ prefix credstore uses for the backend
-// env var, and is never hard-coded (§1.3). Exported so the cobra layer can name
-// it in the --profile flag's help text.
+// CredentialRefEnvVar is the retired per-invocation credential-ref env var
+// (e.g. "GOOGLE_READONLY_CREDENTIAL_REF"). It no longer selects anything:
+// the --profile guard refuses a command run with it set and no --profile,
+// naming it, and never reads its value. Derived from the service so it
+// tracks the same <SERVICE>_ prefix credstore uses for the backend env var.
 func CredentialRefEnvVar() string {
-	service, _, err := credstore.ParseRef(config.DefaultCredentialRef)
-	if err != nil {
-		// DefaultCredentialRef is a compile-time-valid ref; unreachable.
-		return ""
-	}
-	return strings.TrimSuffix(credstore.BackendEnvVar(service), "_KEYRING_BACKEND") + "_CREDENTIAL_REF"
+	return strings.TrimSuffix(credstore.BackendEnvVar(config.ServiceName()), "_KEYRING_BACKEND") + "_CREDENTIAL_REF"
 }
 
-// effectiveRef applies the per-invocation credential-ref precedence
-// (--profile flag > <SERVICE>_CREDENTIAL_REF env > config credential_ref) and
-// reports whether an explicit override was supplied, plus which source won
-// (for error attribution). Mirrors the --backend precedence chain. When
-// overridden is true, the caller must skip the one-time §1.8 migration (see
-// open / OpenRef).
-func effectiveRef(configRef string) (ref string, source config.RefSource, overridden bool) {
-	if v, set := GetCredentialRefOverride(); set && v != "" {
-		return v, config.RefSourceFlag, true
-	}
-	if v := os.Getenv(CredentialRefEnvVar()); v != "" {
-		return v, config.RefSourceEnv, true
-	}
-	return configRef, "", false
-}
-
-// ResolveEffectiveCredentialRef applies the same flag > environment > config
-// precedence used by Open without opening the keyring or migrating anything.
-// Account-derived state (OAuth clients, scopes, and caches) uses this resolver
-// so it cannot accidentally follow the active config while a command targets a
-// different profile.
+// ResolveEffectiveCredentialRef returns the selected profile's credential ref
+// without opening the keyring. Account-derived state (OAuth clients, scopes,
+// and caches) uses it so it follows the same selection as the token. With no
+// profile selected it fails (ErrNoProfile); there is no default.
 func ResolveEffectiveCredentialRef() (string, error) {
-	cfg, err := config.LoadConfigForRuntime()
-	if err != nil {
-		return "", err
+	sel, ok := Selected()
+	if !ok {
+		return "", ErrNoProfile
 	}
-	ref, _, _ := effectiveRef(cfg.CredentialRef)
-	if _, _, err := credstore.ParseRef(ref); err != nil {
-		return "", fmt.Errorf("invalid credential_ref %q: %w", ref, err)
-	}
-	return ref, nil
+	return sel.Ref, nil
 }
 
-// OpenRef opens a store against an explicit ref instead of config.yml's
-// credential_ref — used by the refresh
-// persister. An empty ref falls back to the configured/default ref.
-// Migration does NOT run here: the one-time §1.8 migration only ever targets
-// the canonical configured ref (running it against an arbitrary --profile would
-// discover the default ref's legacy data and could write it under the wrong
-// service/profile).
+// OpenRef opens a store against an explicit ref instead of the selected
+// one — used by the refresh persister and `profiles remove`. An empty ref is
+// the selected profile's. Migration does NOT run here: refresh is not
+// ingress, and removal must not move a legacy token into a profile it is
+// deleting.
 func OpenRef(ref string) (*Store, error) {
+	sel, ok := Selected()
+	switch {
+	case ref == "" && !ok:
+		return nil, ErrNoProfile
+	case ref == "":
+		// the selected profile
+	case ok && sel.Ref == ref:
+		// the selected profile, named explicitly
+	default:
+		sel = Selection{Ref: ref}
+	}
 	cfg, err := config.LoadConfigForRuntime()
 	if err != nil {
 		return nil, err
 	}
-	if ref != "" {
-		cfg.CredentialRef = ref
-		cfg.SetCredentialRefSource(config.RefSourceExplicit)
-	}
-	return openWith(cfg, false, false)
+	return openWith(cfg, sel, false, false)
 }
 
 // openWith is the seam unit tests drive with an injected config (file-backend
 // opt-in via Keyring.Backend) so they never touch a real keyring (§1.12 test
 // obligation, and hermeticity).
-func openWith(cfg *config.Config, overwrite, runMigration bool) (*Store, error) {
-	service, profile, err := credstore.ParseRef(cfg.CredentialRef)
+func openWith(cfg *config.Config, sel Selection, overwrite, runMigration bool) (*Store, error) {
+	service, segment, err := credstore.ParseRef(sel.Ref)
 	if err != nil {
-		return nil, fmt.Errorf("invalid credential_ref %q: %w", cfg.CredentialRef, err)
+		return nil, fmt.Errorf("invalid credential ref %q: %w", sel.Ref, err)
 	}
 
 	opts := &credstore.Options{AllowedKeys: allowedKeys}
@@ -199,7 +180,11 @@ func openWith(cfg *config.Config, overwrite, runMigration bool) (*Store, error) 
 		return nil, err
 	}
 
-	s := &Store{cs: cs, service: service, profile: profile, ref: cfg.CredentialRef, refSource: cfg.CredentialRefSource()}
+	name := sel.Name
+	if name == "" {
+		name = segment
+	}
+	s := &Store{cs: cs, service: service, profile: segment, name: name, ref: sel.Ref}
 
 	if runMigration {
 		if err := migrateLegacyOverwrite(s, cfg, overwrite); err != nil {
@@ -221,30 +206,9 @@ func (s *Store) Close() error {
 // Ref returns the resolved credential ref (non-secret; safe to display).
 func (s *Store) Ref() string { return s.ref }
 
-// RefSource returns where the resolved ref came from (flag/env/config/
-// default/explicit). Empty when the Store was opened from an injected test
-// config that never went through load-time provenance stamping.
-func (s *Store) RefSource() config.RefSource { return s.refSource }
-
-// DescribeRefSource renders a RefSource as the human label used in error
-// messages and `config show` — e.g. "config.yml credential_ref" or the
-// resolved <SERVICE>_CREDENTIAL_REF env-var name. It lives here (not in
-// config) because the env-var name derives from the credstore service.
-func DescribeRefSource(s config.RefSource) string {
-	switch s {
-	case config.RefSourceFlag:
-		return "--profile flag"
-	case config.RefSourceEnv:
-		return CredentialRefEnvVar() + " environment variable"
-	case config.RefSourceConfig:
-		return "config.yml credential_ref"
-	case config.RefSourceDefault:
-		return "built-in default; config.yml sets no credential_ref"
-	case config.RefSourceExplicit:
-		return "explicitly selected ref"
-	}
-	return "unknown source"
-}
+// ProfileName returns the configured profile name the store was opened for
+// (the credential segment when opened by an explicit ref).
+func (s *Store) ProfileName() string { return s.name }
 
 // Service returns the resolved service segment (non-secret; used for the
 // §1.4 passphrase-source label).
@@ -347,7 +311,8 @@ func (s *Store) HasTokenFor(profile string) (bool, error) {
 }
 
 // EnsureMigrated runs (and resolves) the one-time §1.8 legacy migration up
-// front via the full Open() path, then closes. A legacy-vs-keyring conflict
+// front via the full Open() path (for the profile `default` only; see
+// LegacySegment), then closes. A legacy-vs-keyring conflict
 // surfaces as a hard error. Shared by `gro init` and `gro set-credential` so
 // the migration guarantee lives in exactly one place.
 func EnsureMigrated() error {

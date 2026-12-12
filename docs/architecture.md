@@ -69,11 +69,19 @@ The write `NewCommand()` starts with `internal/cmd/<domain>.NewCommand()` and at
 
 ## Application composition and identity
 
-`cmd/gro/main.go` registers `internal/app/gro.Identity()` before running the `gro` root. That root composes setup/configuration commands and all five read domains.
+`cmd/gro/main.go` registers `internal/app/gro.Identity()` before running the `gro` root. That root composes setup/configuration and profile commands and all five read domains.
 
 `cmd/grw/main.go` registers `internal/app/grw.Identity()` before running the `grw` root. That root composes setup/configuration and profile commands with the extended Gmail, Calendar, Contacts, and Drive commands.
 
-Both identities drive the same config, cache, credential-reference, and keyring code. They use different directory names, default credential references, environment-variable prefixes, and keyring namespaces. Each bare profile owns its OAuth client JSON, granted scopes, token, and Drive cache; a client JSON may be reused across identities only for the same profile, while tokens and consent remain separate. `gro` requests its non-destructive multi-service scopes; `grw` requests Gmail write scopes, Calendar, Contacts, and Drive read/write scopes, and basic profile access.
+Both identities drive the same config, cache, credential-reference, and keyring code. They use different directory names, environment-variable prefixes, and keyring namespaces.
+
+## Profiles
+
+Every command that touches an account needs `--profile <name>`; there is no default profile. `internal/rootutil` attaches cli-common's `profilecmd` (the persistent `--profile` flag and `profiles list|add|rename|remove`, backed by `internal/cmd/profiles.Host`) and calls `profilecmd.Check` first in each root's `PersistentPreRunE`. Check refuses a missing or unknown profile, and the retired `<SERVICE>_CREDENTIAL_REF`, with exit 2 before any keyring or network work. Only the root's `help`, `completion`, `version`, `info`, `self-update` and `profiles` are exempt. The accepted profile is recorded with `keychain.Select(name, segment)`, where the segment comes from `config.ProfileSet().Segment`. Every `keychain.Open*`, `auth` and `cache` call reads that selection. With nothing selected they fail with `keychain.ErrNoProfile`; nothing falls back to a default.
+
+`config.yml` keeps one entry per profile under `profiles:` (`config.ProfileConfig`, which embeds cli-common's `profile.Record`). A rename records `credential_profile`, so the token keeps its keyring name. Per-profile state is looked up through the credential ref and mapped back to the profile that holds that segment. The top-level `credential_ref` is read only to attribute legacy top-level `oauth_client_path` / `granted_scopes` to the profile they were written for, and is dropped on save. The one-time legacy token migration (§1.8) writes only into the `default` segment, the single account the CLI had before profiles existed.
+
+Each profile owns its OAuth client JSON, granted scopes, token, and Drive cache; a client JSON may be reused across identities only for the same profile, while tokens and consent remain separate. `gro` requests its non-destructive multi-service scopes; `grw` requests Gmail write scopes, Calendar, Contacts, and Drive read/write scopes, and basic profile access.
 
 ## Structural enforcement
 

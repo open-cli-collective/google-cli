@@ -5,9 +5,9 @@
 // secret is ever written here. The per-user OAuth token lives only in the OS
 // keyring (via cli-common's credstore). The OAuth client JSON is deployment
 // material (§1.2) and lives in a plain file referenced by oauth_client_path.
-// This file owns config.yml: the authoritative credential_ref (§1.3), the
-// OAuth client JSON path, the optional §1.4 file-backend opt-in, and the
-// pre-existing non-secret tuning (cache TTL, granted scopes).
+// This file owns config.yml: the configured profiles (each one account, with
+// its OAuth client JSON path and granted scopes) and the optional §1.4
+// file-backend opt-in.
 package config
 
 import (
@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/open-cli-collective/cli-common/statedir"
 	"gopkg.in/yaml.v3"
 )
@@ -65,46 +66,96 @@ const (
 // load cleanly (yaml.v3 silently ignores unknown fields); the value is just
 // inert post-port.
 type Config struct {
-	// CredentialRef is the authoritative <service>/<profile> keyring ref
-	// (§1.3). Resolved via credstore.ParseRef; never hard-coded.
-	CredentialRef string `yaml:"credential_ref" json:"credential_ref,omitempty"`
-	// OAuthClientPath is the legacy active-profile path accepted while loading
+	// LegacyCredentialRef is the retired top-level credential_ref. It no
+	// longer selects an account: every command that touches one names it with
+	// --profile. It is read on load only to attribute the legacy top-level
+	// oauth_client_path / granted_scopes (written before per-profile state
+	// existed) to the profile they belonged to, and SaveConfig drops it.
+	LegacyCredentialRef string `yaml:"credential_ref,omitempty" json:"credential_ref,omitempty"`
+	// OAuthClientPath is the legacy top-level path accepted while loading
 	// older config files. Canonical saves store it under Profiles instead.
 	OAuthClientPath string `yaml:"oauth_client_path,omitempty" json:"oauth_client_path,omitempty"`
-	// GrantedScopes is the legacy active-profile scope record accepted during
+	// GrantedScopes is the legacy top-level scope record accepted during
 	// migration. Canonical saves store it under Profiles instead.
 	GrantedScopes []string `yaml:"granted_scopes,omitempty" json:"granted_scopes,omitempty"`
-	// Profiles stores OAuth client JSON paths and granted scopes by bare,
-	// validated credential profile name. The legacy top-level fields above are
-	// accepted on load and normalized into the configured active profile.
+	// Profiles is the configured profiles, by name: each one account, with
+	// its OAuth client JSON path, granted scopes and (after a rename) the
+	// credstore segment its token lives under. Use ProfileSet to add,
+	// rename or remove one, so no two profiles ever share a segment.
 	Profiles map[string]ProfileConfig `yaml:"profiles,omitempty" json:"profiles,omitempty"`
 	// Keyring carries the optional §1.4 explicit file-backend opt-in.
 	Keyring KeyringConfig `yaml:"keyring,omitempty" json:"-"`
-
-	// credentialRefSource records where the resolved CredentialRef came from
-	// (config.yml vs the built-in default; the keychain layer upgrades it to
-	// flag/env when a per-invocation override applies). Unexported so it is
-	// never serialized: it is provenance for error attribution and `config
-	// show`, not configuration.
-	credentialRefSource RefSource
 }
 
-// ProfileConfig is the non-secret state owned by one bare credential profile.
-// Access tokens remain in the keyring under the corresponding full ref.
+// ProfileConfig is the non-secret state owned by one profile. Its access
+// token remains in the keyring under <service>/<credential segment>.
 type ProfileConfig struct {
+	// Record carries credential_profile: the credstore segment the token
+	// lives under when the profile was renamed after signing in.
+	profile.Record  `yaml:",inline"`
 	OAuthClientPath string   `yaml:"oauth_client_path,omitempty" json:"oauth_client_path,omitempty"`
 	GrantedScopes   []string `yaml:"granted_scopes,omitempty" json:"granted_scopes,omitempty"`
 }
 
+// ProfileSet is the configured profiles as a cli-common profile.Set, which
+// keeps every profile's credential segment its own across add and rename.
+type ProfileSet = profile.Set[ProfileConfig, *ProfileConfig]
+
+// ProfileSet returns c's profiles as a profile.Set sharing c.Profiles, so
+// Add, Rename and Remove change c in place. A nil map is created first.
+func (c *Config) ProfileSet() ProfileSet {
+	if c.Profiles == nil {
+		c.Profiles = make(map[string]ProfileConfig)
+	}
+	return ProfileSet(c.Profiles)
+}
+
+// ProfileNames returns the configured profile names, sorted.
+func (c *Config) ProfileNames() []string {
+	if c == nil {
+		return nil
+	}
+	return ProfileSet(c.Profiles).Names()
+}
+
+// ConfiguredProfileNames loads config.yml and returns its profile names. It
+// reads no keyring item: it is the --profile guard's list of what exists.
+func ConfiguredProfileNames() ([]string, error) {
+	cfg, err := LoadConfigForRuntime()
+	if err != nil {
+		return nil, err
+	}
+	return cfg.ProfileNames(), nil
+}
+
 // ProfileNameForRef validates a full credential ref and returns its bare
-// profile name. Config state is keyed by this name, never by a service-
-// qualified ref, so the same profile name can be used by gro and grw.
+// profile segment. It is the segment the token lives under, which is the
+// profile's name unless the profile was renamed; Config.profileKeyForRef
+// maps it back to the configured name.
 func ProfileNameForRef(ref string) (string, error) {
-	_, profile, err := credstore.ParseRef(ref)
+	_, segment, err := credstore.ParseRef(ref)
 	if err != nil {
 		return "", fmt.Errorf("invalid credential ref %q: %w", ref, err)
 	}
-	return profile, nil
+	return segment, nil
+}
+
+// profileKeyForRef returns the configured profile name whose credentials
+// live under ref's segment. A renamed profile keeps its old segment, so the
+// name can differ from the segment; profile.Set guarantees at most one
+// profile holds a segment. With no profile holding it, the segment itself is
+// the key (a profile not yet configured, or a legacy attribution).
+func (c *Config) profileKeyForRef(ref string) (string, error) {
+	segment, err := ProfileNameForRef(ref)
+	if err != nil {
+		return "", err
+	}
+	for name, state := range c.Profiles {
+		if state.CredentialSegment(name) == segment {
+			return name, nil
+		}
+	}
+	return segment, nil
 }
 
 // ProfileOAuthForRef returns the exact profile-owned state for ref. It never
@@ -113,11 +164,11 @@ func (c *Config) ProfileOAuthForRef(ref string) (ProfileConfig, bool, error) {
 	if c == nil {
 		return ProfileConfig{}, false, nil
 	}
-	profile, err := ProfileNameForRef(ref)
+	name, err := c.profileKeyForRef(ref)
 	if err != nil {
 		return ProfileConfig{}, false, err
 	}
-	state, ok := c.Profiles[profile]
+	state, ok := c.Profiles[name]
 	if !ok {
 		return ProfileConfig{}, false, nil
 	}
@@ -137,8 +188,7 @@ func (c *Config) OAuthClientPathForRef(ref string) string {
 }
 
 // GrantedScopesForRef returns only the selected profile's recorded scopes.
-// An unconfigured profile returns nil, even when legacy top-level scopes exist
-// for the active profile.
+// An unconfigured profile returns nil.
 func (c *Config) GrantedScopesForRef(ref string) []string {
 	state, ok, err := c.ProfileOAuthForRef(ref)
 	if err != nil || !ok {
@@ -147,19 +197,24 @@ func (c *Config) GrantedScopesForRef(ref string) []string {
 	return state.GrantedScopes
 }
 
-// SetProfileOAuth stores exact profile-owned state after validating the bare
-// profile name from ref. Paths are expanded before persistence.
+// SetProfileOAuth stores the OAuth client path and granted scopes of the
+// profile whose credentials live under ref. Paths are expanded before
+// persistence. The profile's credential record (credential_profile) is kept:
+// it is not the caller's to change.
 func (c *Config) SetProfileOAuth(ref string, state ProfileConfig) error {
-	profile, err := ProfileNameForRef(ref)
+	name, err := c.profileKeyForRef(ref)
 	if err != nil {
 		return err
 	}
 	if c.Profiles == nil {
 		c.Profiles = make(map[string]ProfileConfig)
 	}
+	if prev, ok := c.Profiles[name]; ok {
+		state.Record = prev.Record
+	}
 	state.OAuthClientPath = ExpandPath(state.OAuthClientPath)
 	state.GrantedScopes = append([]string(nil), state.GrantedScopes...)
-	c.Profiles[profile] = state
+	c.Profiles[name] = state
 	return nil
 }
 
@@ -176,38 +231,7 @@ func ProfileOAuthClientPath(profile string) (string, error) {
 	return filepath.Join(dir, "oauth_clients", profile+".json"), nil
 }
 
-func serviceName() string {
-	service, _, err := credstore.ParseRef(DefaultCredentialRef)
-	if err != nil {
-		return ""
-	}
-	return service
-}
-
-// RefSource identifies where the resolved CredentialRef came from, so auth
-// errors and `config show` can attribute the active profile to its source
-// instead of leaving the user to guess which of flag/env/config selected it.
-type RefSource string
-
-// RefSource values, in precedence order (flag > env > config > default).
-// RefSourceExplicit marks a caller-supplied ref (the refresh persister) that
-// bypassed the precedence chain.
-const (
-	RefSourceFlag     RefSource = "flag"
-	RefSourceEnv      RefSource = "env"
-	RefSourceConfig   RefSource = "config"
-	RefSourceDefault  RefSource = "default"
-	RefSourceExplicit RefSource = "explicit"
-)
-
-// CredentialRefSource returns the recorded provenance of CredentialRef.
-// Empty for a Config constructed directly (tests) rather than loaded.
-func (c *Config) CredentialRefSource() RefSource { return c.credentialRefSource }
-
-// SetCredentialRefSource records CredentialRef provenance. Called by the
-// keychain layer when a per-invocation override (flag/env) or an explicit
-// caller-supplied ref replaces the loaded value.
-func (c *Config) SetCredentialRefSource(s RefSource) { c.credentialRefSource = s }
+func serviceName() string { return ServiceName() }
 
 // KeyringConfig is the §1.4 backend selector. Backend == "file" forces the
 // encrypted-file backend; empty means OS default selection (fail-closed on
@@ -479,14 +503,24 @@ func loadLegacyJSON(cfg *Config) error {
 	return nil
 }
 
-func (c *Config) applyDefaults() error {
-	if c.CredentialRef == "" {
-		c.CredentialRef = DefaultCredentialRef
-		c.credentialRefSource = RefSourceDefault
-	} else {
-		c.credentialRefSource = RefSourceConfig
+// legacyOwner is the profile the legacy top-level oauth_client_path and
+// granted_scopes belong to: the one the retired credential_ref named when
+// they were written, or `default` when it named none (the only profile a
+// config from before profiles could have meant). Used for that one-time
+// attribution only; it selects nothing.
+func (c *Config) legacyOwner() (string, error) {
+	if c.LegacyCredentialRef == "" {
+		return legacyDefaultProfile, nil
 	}
+	return c.profileKeyForRef(c.LegacyCredentialRef)
+}
 
+// legacyDefaultProfile is the profile a pre-profile config's top-level
+// OAuth state belonged to. It is a migration constant, never a default
+// selection: commands still require --profile.
+const legacyDefaultProfile = "default"
+
+func (c *Config) applyDefaults() error {
 	// Validate and normalize profile-owned state first. A malformed profile key
 	// must fail closed instead of silently becoming another account's state.
 	for profile, state := range c.Profiles {
@@ -498,10 +532,11 @@ func (c *Config) applyDefaults() error {
 		c.Profiles[profile] = state
 	}
 
-	// Legacy top-level client/scopes are attached only to the configured active
-	// profile. A new profile never inherits them. Divergent mixed state fails
-	// loudly so a save cannot silently discard user-authored values.
-	active, err := ProfileNameForRef(c.CredentialRef)
+	// Legacy top-level client/scopes are attached only to the profile they
+	// were written for. A new profile never inherits them. Divergent mixed
+	// state fails loudly so a save cannot silently discard user-authored
+	// values.
+	active, err := c.legacyOwner()
 	if err != nil {
 		return err
 	}
@@ -584,10 +619,7 @@ func SaveConfig(cfg *Config) error {
 			return fmt.Errorf("invalid profile %q in config: %w", profile, perr)
 		}
 	}
-	if out.CredentialRef == "" {
-		out.CredentialRef = DefaultCredentialRef
-	}
-	if profile, perr := ProfileNameForRef(out.CredentialRef); perr == nil {
+	if profile, perr := out.legacyOwner(); perr == nil {
 		legacy := ProfileConfig{
 			OAuthClientPath: ExpandPath(out.OAuthClientPath),
 			GrantedScopes:   append([]string(nil), out.GrantedScopes...),
@@ -622,6 +654,8 @@ func SaveConfig(cfg *Config) error {
 	// profile-owned state so the next save cannot reintroduce a global fallback.
 	out.OAuthClientPath = ""
 	out.GrantedScopes = nil
+	// The retired credential_ref selects nothing; drop it on save.
+	out.LegacyCredentialRef = ""
 	data, err := yaml.Marshal(&out)
 	if err != nil {
 		return err

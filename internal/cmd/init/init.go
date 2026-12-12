@@ -122,13 +122,12 @@ type initDeps struct {
 	// legacy-vs-keyring conflict aborts init loudly).
 	EnsureMigrated func() error
 
-	// DescribeTarget names the credential ref this run will (re)authenticate,
-	// how it was selected, and the cached account email it
-	// currently holds ("" when unknown). Backs the up-front announcement —
-	// init touching "whatever the ref points at" without saying so is how an
-	// intended add-an-account run silently overwrites the active profile's
-	// token. Injected so tests can pin the announcement without a keyring.
-	DescribeTarget func() (ref string, source config.RefSource, cachedEmail string)
+	// DescribeTarget names the profile this run will (re)authenticate (the
+	// one --profile named), its credential ref, and the cached account email
+	// it currently holds ("" when unknown). Backs the up-front announcement,
+	// so a run never overwrites a token without saying whose. Injected so
+	// tests can pin the announcement without a keyring.
+	DescribeTarget func() (name, ref, cachedEmail string)
 
 	// RecordIdentity caches the verified account email for the active
 	// profile (best-effort; feeds `profiles list`). Injected for tests.
@@ -252,32 +251,24 @@ func defaultDeps() initDeps {
 	}
 }
 
-// describeTarget resolves the ref this run will authenticate (per-invocation
-// overrides included, since OpenNoMigrate applies them), its source,
-// and the cached account email. Best-effort: if the keyring can't open, fall
-// back to the loaded config's intent so the announcement still names a ref.
-func describeTarget() (ref string, source config.RefSource, cachedEmail string) {
-	st, err := keychain.OpenNoMigrate()
-	if err != nil {
-		cfg, cerr := config.LoadConfigForRuntime()
-		if cerr != nil {
-			return "", "", ""
-		}
-		return cfg.CredentialRef, cfg.CredentialRefSource(), ""
+// describeTarget names the profile --profile selected, its credential ref,
+// and the cached account email. It reads no keyring item.
+func describeTarget() (name, ref, cachedEmail string) {
+	sel, ok := keychain.Selected()
+	if !ok {
+		return "", "", ""
 	}
-	defer func() { _ = st.Close() }()
-	ref = st.Ref()
-	source = st.RefSource()
-	if _, profile, perr := credstore.ParseRef(ref); perr == nil {
-		if e, ok := identitycache.Load()[profile]; ok {
+	if _, segment, perr := credstore.ParseRef(sel.Ref); perr == nil {
+		if e, ok := identitycache.Load()[segment]; ok {
 			cachedEmail = e.Email
 		}
 	}
-	return ref, source, cachedEmail
+	return sel.Name, sel.Ref, cachedEmail
 }
 
-// recordIdentity caches the verified email under the active profile so
-// `profiles list` can show which account each profile holds. Best-effort by
+// recordIdentity caches the verified email under the selected profile's
+// credential segment, so a later init can say which account it holds before
+// overwriting it. Best-effort by
 // design: identity caching must never fail an init that authenticated fine.
 func recordIdentity(email string) {
 	st, err := keychain.OpenNoMigrate()
@@ -400,43 +391,26 @@ func runWith(ctx context.Context, d initDeps, opts *initOptions) error {
 		}
 	}
 
-	// Step 0.5: name the target BEFORE any prompt, consent, or token write.
-	// init (re)authenticating "whatever the ref points at" without saying
-	// which profile/account is how an intended add-an-account run silently
-	// overwrites the active profile's token.
+	// Step 0.5: name the target BEFORE any prompt, consent, or token write:
+	// the profile --profile named, and the account it currently holds.
 	var targetRef, target, targetProfile string
 	if d.DescribeTarget != nil {
-		ref, source, cachedEmail := d.DescribeTarget()
-		sourceLabel := ""
-		if source != "" {
-			sourceLabel = keychain.DescribeRefSource(source)
-		}
-		if source == config.RefSourceFlag {
-			if _, profile, err := credstore.ParseRef(ref); err == nil {
-				targetProfile = profile
-			}
-		}
+		name, ref, cachedEmail := d.DescribeTarget()
+		targetProfile = name
 		targetRef = ref
 		target = ref
 		if ref != "" {
 			d.View.Println("")
-			if sourceLabel != "" {
-				d.View.Printf("Setting up profile: %s (via %s)\n", ref, sourceLabel)
-			} else {
-				d.View.Printf("Setting up profile: %s\n", ref)
-			}
+			d.View.Printf("Setting up profile: %s (%s)\n", name, ref)
 			if cachedEmail != "" {
 				d.View.Printf("Currently holds:    %s\n", sanitize.Output(cachedEmail))
 				target = fmt.Sprintf("%s (%s)", ref, sanitize.Output(cachedEmail))
 			}
-			if targetProfile == "" {
-				d.View.Printf("To add a different account instead, use '%s init --profile <name>'.\n", config.ProductName())
-			}
 			d.View.Println("")
 		}
 	}
-	if target == "" {
-		target = "the active profile"
+	if targetRef == "" {
+		return keychain.ErrNoProfile
 	}
 
 	credPath, err := credentialsPathForRef(d, targetRef)
@@ -563,25 +537,20 @@ func runWith(ctx context.Context, d initDeps, opts *initOptions) error {
 	d.View.Println("")
 	d.View.Println("Setup complete! Try:")
 	if hasScope(config.Scopes(), profileScope) {
-		d.View.Printf("  %s me\n", prod)
+		d.View.Printf("  %s --profile %s me\n", prod, targetProfile)
 	}
-	d.View.Printf("  %s mail search \"is:unread\"\n", prod)
-	return finishRun(d, targetProfile, targetRef)
+	d.View.Printf("  %s --profile %s mail search \"is:unread\"\n", prod, targetProfile)
+	return nil
 }
 
-// finishRun appends the not-the-active-profile guidance after a successful
-// --profile run: the new account is authenticated but deliberately NOT made
-// active — adding an account must not hijack the default — so the user needs
-// to be told how to reach it.
+// finishRun reminds the user how to reach the profile just set up: every
+// command names it with --profile; there is no default.
 func finishRun(d initDeps, profile, targetRef string) error {
 	if profile == "" || targetRef == "" {
 		return nil
 	}
-	prod := config.ProductName()
 	d.View.Println("")
-	d.View.Printf("Profile %s is authenticated but not active.\n", targetRef)
-	d.View.Printf("Make it active:      %s profiles use %s\n", prod, profile)
-	d.View.Printf("Use per invocation:  %s --profile %s <command>\n", prod, profile)
+	d.View.Printf("Use it with: %s --profile %s <command>\n", config.ProductName(), profile)
 	return nil
 }
 
@@ -807,18 +776,20 @@ func ensureCredentialsForRef(d initDeps, opts *initOptions, credPath, targetRef 
 	// it (deployment material, not a secret) so the user need not paste it a
 	// second time. Only the OAuth *client* is shared here — each CLI still runs
 	// its own consent and stores its own token in its own keyring namespace.
-	profile := "default"
-	if targetRef != "" {
-		if p, err := config.ProfileNameForRef(targetRef); err == nil {
-			profile = p
-		}
+	// The sibling's profile of the same NAME (siblings key their config by
+	// name; the credential segment differs after a rename).
+	profile := ""
+	if sel, ok := keychain.Selected(); ok && sel.Ref == targetRef {
+		profile = sel.Name
+	} else if p, err := config.ProfileNameForRef(targetRef); err == nil {
+		profile = p
 	}
 	if d.DiscoverSiblingClientJSONForProfile != nil {
 		if srcPath, sibling, ok := d.DiscoverSiblingClientJSONForProfile(profile); ok {
 			d.View.Info("Reusing the OAuth client from %s - no need to paste it again.", sibling)
 			return importProfileFromFile(d, srcPath, targetRef, credPath)
 		}
-	} else if d.DiscoverSiblingClientJSON != nil && profile == "default" {
+	} else if d.DiscoverSiblingClientJSON != nil && profile == keychain.LegacySegment {
 		if srcPath, sibling, ok := d.DiscoverSiblingClientJSON(); ok {
 			d.View.Info("Reusing the OAuth client from %s - no need to paste it again.", sibling)
 			return importFromFile(d, srcPath, credPath)
@@ -963,7 +934,7 @@ func importProfileFromFile(d initDeps, srcPath, targetRef, fallbackPath string) 
 }
 
 // importProfileJSON validates an OAuth client and associates it with exactly
-// targetRef. A selected profile never writes the active profile's client path.
+// targetRef. It never writes another profile's client path.
 func importProfileJSON(d initDeps, blob []byte, targetRef, fallbackPath string) error {
 	imported, err := google.ConfigFromJSON(blob, config.Scopes()...)
 	if err != nil {

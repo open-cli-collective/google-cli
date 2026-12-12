@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"golang.org/x/oauth2"
 
 	"github.com/open-cli-collective/google-cli/internal/config"
@@ -56,6 +57,10 @@ func tokenAtRef(t *testing.T, ref string) (*oauth2.Token, error) {
 
 func TestSetCredentialStdin(t *testing.T) {
 	credtest.Setup(t)
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
 	err := run(&options{key: keychain.KeyOAuthToken, stdin: true, in: strings.NewReader(tokenJSON)})
 	if err != nil {
 		t.Fatalf("set-credential --stdin: %v", err)
@@ -73,16 +78,16 @@ func TestSetCredentialStdin(t *testing.T) {
 
 func TestSetCredentialUsesInheritedProfile(t *testing.T) {
 	credtest.Setup(t)
-	seedTokenAtRef(t, config.DefaultCredentialRef, "DEFAULT-ACCESS")
+	seedTokenAtRef(t, "google-readonly/default", "DEFAULT-ACCESS")
 
-	keychain.SetCredentialRefOverride("google-readonly/work", true)
-	t.Cleanup(func() { keychain.SetCredentialRefOverride("", false) })
+	_ = keychain.Select("work", "work")
+	t.Cleanup(func() { keychain.ClearSelection() })
 	if err := run(&options{key: keychain.KeyOAuthToken, stdin: true, in: strings.NewReader(tokenJSON)}); err != nil {
 		t.Fatalf("set-credential --profile work: %v", err)
 	}
 
-	keychain.SetCredentialRefOverride("", false)
-	defaultToken, err := tokenAtRef(t, config.DefaultCredentialRef)
+	keychain.ClearSelection()
+	defaultToken, err := tokenAtRef(t, "google-readonly/default")
 	if err != nil || defaultToken.AccessToken != "DEFAULT-ACCESS" {
 		t.Fatalf("configured profile token changed: %+v err=%v", defaultToken, err)
 	}
@@ -90,6 +95,18 @@ func TestSetCredentialUsesInheritedProfile(t *testing.T) {
 	workToken, err := tokenAtRef(t, "google-readonly/work")
 	if err != nil || workToken.AccessToken != "SECRET-ACCESS" || workToken.RefreshToken != "SECRET-REFRESH" {
 		t.Fatalf("selected profile token missing: %+v err=%v", workToken, err)
+	}
+}
+
+func TestSetCredentialRequiresProfile(t *testing.T) {
+	credtest.Setup(t)
+	keychain.ClearSelection()
+	err := run(&options{key: keychain.KeyOAuthToken, stdin: true, in: strings.NewReader(tokenJSON)})
+	if !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("set-credential with no profile: err = %v, want a profile usage error", err)
+	}
+	if _, err := tokenAtRef(t, "google-readonly/default"); !errors.Is(err, keychain.ErrTokenNotFound) {
+		t.Fatalf("a token was stored under default with no profile named: err=%v", err)
 	}
 }
 
@@ -111,6 +128,10 @@ func TestSetCredentialFromEnvEmptyNamesVar(t *testing.T) {
 
 func TestSetCredentialFromEnvSuccess(t *testing.T) {
 	credtest.Setup(t)
+	if err := keychain.Select("home", "home"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
 	t.Setenv("GRO_TEST_TOKEN", tokenJSON)
 	if err := run(&options{key: keychain.KeyOAuthToken, fromEnv: "GRO_TEST_TOKEN"}); err != nil {
 		t.Fatalf("set-credential --from-env: %v", err)
@@ -136,7 +157,12 @@ func TestSetCredentialRejectsNonToken(t *testing.T) {
 
 func TestSetCredentialMigrationConflictBlocksWrite(t *testing.T) {
 	credtest.Setup(t)
-	seedTokenAtRef(t, config.DefaultCredentialRef, "KEYRING")
+	// The legacy token predates profiles; it migrates only into `default`.
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
+	seedTokenAtRef(t, "google-readonly/default", "KEYRING")
 	legacyPath := writeLegacyToken(t, `{"access_token":"LEGACY","refresh_token":"LEGACY-REFRESH"}`)
 
 	err := run(&options{key: keychain.KeyOAuthToken, stdin: true, in: strings.NewReader(tokenJSON)})
@@ -146,7 +172,7 @@ func TestSetCredentialMigrationConflictBlocksWrite(t *testing.T) {
 	if _, statErr := os.Stat(legacyPath); statErr != nil {
 		t.Fatalf("legacy token must remain after conflict: %v", statErr)
 	}
-	tok, readErr := tokenAtRef(t, config.DefaultCredentialRef)
+	tok, readErr := tokenAtRef(t, "google-readonly/default")
 	if readErr != nil || tok.AccessToken != "KEYRING" {
 		t.Fatalf("target changed after conflict: %+v, err=%v", tok, readErr)
 	}
@@ -155,8 +181,8 @@ func TestSetCredentialMigrationConflictBlocksWrite(t *testing.T) {
 func TestSetCredentialExplicitProfileDoesNotMigrateDefaultLegacy(t *testing.T) {
 	credtest.Setup(t)
 	legacyPath := writeLegacyToken(t, `{"access_token":"LEGACY","refresh_token":"LEGACY-REFRESH"}`)
-	keychain.SetCredentialRefOverride("google-readonly/work", true)
-	t.Cleanup(func() { keychain.SetCredentialRefOverride("", false) })
+	_ = keychain.Select("work", "work")
+	t.Cleanup(func() { keychain.ClearSelection() })
 
 	if err := run(&options{key: keychain.KeyOAuthToken, stdin: true, in: strings.NewReader(tokenJSON)}); err != nil {
 		t.Fatalf("set-credential --profile work: %v", err)
@@ -168,7 +194,7 @@ func TestSetCredentialExplicitProfileDoesNotMigrateDefaultLegacy(t *testing.T) {
 	if err != nil || selected.AccessToken != "SECRET-ACCESS" {
 		t.Fatalf("selected profile token = %+v, err=%v", selected, err)
 	}
-	if _, err := tokenAtRef(t, config.DefaultCredentialRef); !errors.Is(err, keychain.ErrTokenNotFound) {
+	if _, err := tokenAtRef(t, "google-readonly/default"); !errors.Is(err, keychain.ErrTokenNotFound) {
 		t.Fatalf("default profile should remain unmigrated, got err=%v", err)
 	}
 }

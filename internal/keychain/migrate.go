@@ -403,8 +403,8 @@ func migrateOAuthClientJSON(cfg *config.Config, refs ...string) error {
 // credentials.json lets the next process retry and re-associate the selected
 // profile instead of leaving only an unreferenced client file behind.
 func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() error, error) {
-	ref := cfg.CredentialRef
-	if len(refs) > 0 && refs[0] != "" {
+	ref := ""
+	if len(refs) > 0 {
 		ref = refs[0]
 	}
 	if _, err := config.ProfileNameForRef(ref); err != nil {
@@ -423,7 +423,7 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 	if target == "" {
 		// Direct unit callers may still construct a legacy Config by hand; keep
 		// that seam working while loaded config always has legacy state attached
-		// to the active profile by config.LoadConfig.
+		// to the profile it belonged to by config.LoadConfig.
 		target = config.ExpandPath(cfg.OAuthClientPath)
 	}
 	if target == "" {
@@ -492,7 +492,10 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 		}
 	}
 
-	cfg.OAuthClientPath = target // compatibility for direct callers; SaveConfig canonicalizes it
+	// The path is recorded on the selected profile only (SetProfileOAuth
+	// above). Setting the legacy top-level field too would let SaveConfig
+	// attribute it to whichever profile the retired credential_ref named.
+	cfg.OAuthClientPath = ""
 	return removeLegacy, nil
 }
 

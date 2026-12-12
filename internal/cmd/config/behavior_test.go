@@ -46,12 +46,16 @@ func capture(t *testing.T, f func()) string {
 func seedTokenAndClient(t *testing.T) string {
 	t.Helper()
 	credtest.Setup(t)
+	// As --profile default does: config commands act on the named profile.
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
 	dir := credtest.ConfigDir(t)
 	if err := os.WriteFile(filepath.Join(dir, appconfig.OAuthClientFile), []byte(clientJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := appconfig.SaveConfig(&appconfig.Config{
-		CredentialRef: appconfig.DefaultCredentialRef,
 		Profiles: map[string]appconfig.ProfileConfig{
 			"default": {OAuthClientPath: filepath.Join(dir, appconfig.OAuthClientFile)},
 		},
@@ -123,8 +127,7 @@ func TestRunShowReportsState(t *testing.T) {
 func TestRunShowReportsKeyringBackendSelector(t *testing.T) {
 	seedTokenAndClient(t)
 	if err := appconfig.SaveConfig(&appconfig.Config{
-		CredentialRef: appconfig.DefaultCredentialRef,
-		Keyring:       appconfig.KeyringConfig{Backend: "file"},
+		Keyring: appconfig.KeyringConfig{Backend: "file"},
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
@@ -207,7 +210,7 @@ func TestRunClearSemantics(t *testing.T) {
 
 	t.Run("--all removes config.yml", func(t *testing.T) {
 		dir := seedTokenAndClient(t)
-		if err := appconfig.SaveConfig(&appconfig.Config{CredentialRef: appconfig.DefaultCredentialRef}); err != nil {
+		if err := appconfig.SaveConfig(&appconfig.Config{}); err != nil {
 			t.Fatal(err)
 		}
 		cfgPath := filepath.Join(dir, appconfig.ConfigFileYAML)

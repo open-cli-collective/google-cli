@@ -11,7 +11,7 @@ import (
 )
 
 // Identity carries the per-CLI values that were previously compile-time
-// constants in google-readonly (DirName, DefaultCredentialRef) plus the OAuth
+// constants in google-readonly (DirName) plus the OAuth
 // scope set and user-facing product name. It is the single seam that lets the
 // internal infrastructure back multiple Google CLIs (e.g. gro, grw): each CLI process
 // registers its identity exactly once at startup — from main, before any other
@@ -22,17 +22,12 @@ import (
 // DirName drives everything downstream: the native per-OS config dir and cache
 // dir (via cli-common/statedir), the keyring service segment, and the derived
 // env-var prefixes (<SERVICE>_KEYRING_BACKEND, <SERVICE>_KEYRING_PASSPHRASE,
-// <SERVICE>_CREDENTIAL_REF). DefaultRef is the fallback <service>/<profile>
-// credential ref when config.yml omits credential_ref.
+// the retired <SERVICE>_CREDENTIAL_REF). There is no default credential ref:
+// every command that touches an account names its profile with --profile.
 type Identity struct {
 	// DirName is the config/cache dir name, keyring service segment, and
 	// env-var prefix source (e.g. "google-readonly").
 	DirName string
-	// DefaultRef is the default <service>/<profile> credential ref applied
-	// when config.yml is absent or omits credential_ref (e.g.
-	// "google-readonly/default"). Callers still resolve it via
-	// credstore.ParseRef — the structure is never assumed (§1.3).
-	DefaultRef string
 	// ProductName is the user-facing command/product name spliced into
 	// messages (e.g. "gro" -> "run 'gro init'").
 	ProductName string
@@ -52,10 +47,6 @@ type Identity struct {
 // the registered CLI. Populated by Register; empty until then.
 var DirName string
 
-// DefaultCredentialRef is the default <service>/<profile> credential ref for
-// the registered CLI. Populated by Register; empty until then.
-var DefaultCredentialRef string
-
 var (
 	productName       string
 	scopes            []string
@@ -64,38 +55,38 @@ var (
 )
 
 // Register stores the process-wide CLI identity. Call it exactly once from
-// main, before any other config/keychain/auth call. It panics if DirName or
-// DefaultRef is empty, because every downstream path (keyring service, config
-// dir, env-var names) derives from them and a silent empty value would resolve
-// to the wrong — possibly shared — location.
+// main, before any other config/keychain/auth call. It panics if DirName is
+// empty or not a valid keyring service name, because every downstream path
+// (keyring service, config dir, env-var names) derives from it and a silent
+// empty value would resolve to the wrong — possibly shared — location.
 func Register(id Identity) {
-	if id.DirName == "" || id.DefaultRef == "" {
-		panic("config.Register: DirName and DefaultRef are required")
+	if id.DirName == "" {
+		panic("config.Register: DirName is required")
+	}
+	if _, err := credstore.FormatRef(id.DirName, "p"); err != nil {
+		panic("config.Register: DirName is not a keyring service name: " + err.Error())
 	}
 	DirName = id.DirName
-	DefaultCredentialRef = id.DefaultRef
 	productName = id.ProductName
 	scopes = append([]string(nil), id.Scopes...)
 	scopeDescriptions = id.ScopeDescriptions
 	siblingDirNames = append([]string(nil), id.SiblingDirNames...)
 }
 
-// SiblingOAuthClientPath returns the path to an existing OAuth client JSON
-// belonging to a registered sibling CLI (deployment material, not a secret),
-// so init can reuse it instead of asking the user to paste it again. It returns
-// the first sibling whose oauth_client.json exists, along with that sibling's
-// DirName. ok is false when no sibling has one.
-func SiblingOAuthClientPath() (path, siblingDirName string, ok bool) {
-	return SiblingOAuthClientPathForProfile("default")
-}
+// ServiceName is the registered CLI's keyring service segment (its DirName,
+// e.g. "google-readonly"). A profile's credential ref is
+// <ServiceName>/<credential segment>.
+func ServiceName() string { return DirName }
 
-// SiblingOAuthClientPathForProfile finds an OAuth client explicitly owned by
-// the same bare profile in a sibling CLI. Legacy top-level client state is
-// eligible only when that sibling's configured active profile matches profile;
-// another sibling profile is never a fallback.
+// SiblingOAuthClientPathForProfile finds an OAuth client JSON (deployment
+// material, not a secret) explicitly owned by the profile of the same name in
+// a sibling CLI, so init can reuse it instead of asking for a second paste.
+// Legacy top-level client state is eligible only when it belonged to that
+// profile; another sibling profile is never a fallback. An empty profile
+// finds nothing.
 func SiblingOAuthClientPathForProfile(profile string) (path, siblingDirName string, ok bool) {
 	if profile == "" {
-		profile = "default"
+		return "", "", false
 	}
 	for _, name := range siblingDirNames {
 		dir, err := (statedir.Scope{Name: name}).ConfigDir()
@@ -116,9 +107,9 @@ func siblingProfileClient(dir, profile string) (string, bool) {
 		if !os.IsNotExist(err) {
 			return "", false
 		}
-		// A fresh/legacy sibling with no config can only represent its default
-		// profile, and only at the historical shared client path.
-		if profile != "default" {
+		// A sibling with no config.yml predates profiles: its one account is
+		// the legacy `default` profile, at the historical shared client path.
+		if profile != legacyDefaultProfile {
 			return "", false
 		}
 		p := filepath.Join(dir, OAuthClientFile)
@@ -142,7 +133,9 @@ func siblingProfileClient(dir, profile string) (string, bool) {
 			return p, true
 		}
 	}
-	active := "default"
+	// Legacy top-level client state belongs to the profile the sibling's
+	// retired credential_ref named when it was written (migration only).
+	active := legacyDefaultProfile
 	if raw.CredentialRef != "" {
 		if _, p, perr := credstore.ParseRef(raw.CredentialRef); perr == nil {
 			active = p
@@ -166,7 +159,6 @@ func siblingProfileClient(dir, profile string) (string, bool) {
 func RegisterForTest() {
 	Register(Identity{
 		DirName:     "google-readonly",
-		DefaultRef:  "google-readonly/default",
 		ProductName: "gro",
 		Scopes: []string{
 			"https://www.googleapis.com/auth/gmail.modify",

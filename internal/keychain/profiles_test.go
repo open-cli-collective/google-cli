@@ -16,7 +16,7 @@ func TestListProfilesAndHasTokenFor(t *testing.T) {
 	credtest.Setup(t)
 
 	// Fresh service: nothing stored yet.
-	st, err := openWith(testCfg(), false, false)
+	st, err := openWith(testCfg(), testSel, false, false)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestListProfilesAndHasTokenFor(t *testing.T) {
 	if err := st.SetToken(&oauth2.Token{AccessToken: "A", RefreshToken: "R"}); err != nil {
 		t.Fatalf("seed default: %v", err)
 	}
-	work, err := openWith(&config.Config{CredentialRef: "google-readonly/work"}, false, false)
+	work, err := openWith(&config.Config{}, Selection{Ref: "google-readonly/work"}, false, false)
 	if err != nil {
 		t.Fatalf("open work: %v", err)
 	}

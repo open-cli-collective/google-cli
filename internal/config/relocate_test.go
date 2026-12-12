@@ -39,7 +39,7 @@ func TestRelocate_OldOnly_CopiedAtInit(t *testing.T) {
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("credential_ref: google-readonly/old\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("profiles:\n  old: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(oldDir, TokenFile), []byte(`{"access_token":"secret"}`), 0o600); err != nil {
@@ -84,7 +84,7 @@ func TestRelocate_NewOnly_LeftUntouched(t *testing.T) {
 	if err := os.MkdirAll(newDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("credential_ref: google-readonly/new\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("profiles:\n  new: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +100,7 @@ func TestRelocate_NewOnly_LeftUntouched(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 	data, _ := os.ReadFile(filepath.Join(newDir, ConfigFileYAML))
-	if !strings.Contains(string(data), "google-readonly/new") {
+	if !strings.Contains(string(data), "new: {}") {
 		t.Errorf("new config must be untouched, got %q", string(data))
 	}
 }
@@ -111,7 +111,7 @@ func TestRelocate_Equal_NoOp(t *testing.T) {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(d, ConfigFileYAML), []byte("credential_ref: google-readonly/same\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(d, ConfigFileYAML), []byte("profiles:\n  same: {}\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,8 +130,8 @@ func TestRelocate_Equal_NoOp(t *testing.T) {
 func TestRelocate_Divergent_FailLoudNamesBothPaths_MutatesNothing(t *testing.T) {
 	oldDir, newDir := reloctest(t)
 	for _, p := range []struct{ dir, content string }{
-		{oldDir, "credential_ref: google-readonly/old\n"},
-		{newDir, "credential_ref: google-readonly/new\n"},
+		{oldDir, "profiles:\n  old: {}\n"},
+		{newDir, "profiles:\n  new: {}\n"},
 	} {
 		if err := os.MkdirAll(p.dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -176,7 +176,7 @@ func TestRelocate_MalformedOld_FailLoud(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("not-valid-yaml: : :\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("credential_ref: google-readonly/new\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("profiles:\n  new: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := detectAt(t, oldDir, newDir)
@@ -195,7 +195,7 @@ func TestRelocate_MalformedNew_FailLoud(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("credential_ref: google-readonly/old\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("profiles:\n  old: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("not-valid-yaml: : :\n"), 0o600); err != nil {
@@ -337,7 +337,7 @@ func TestRelocate_OldOnlyConfigJSON_TriggersCopy(t *testing.T) {
 	if err := os.MkdirAll(oldDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(oldDir, ConfigFile), []byte(`{"credential_ref":"google-readonly/from-old-json"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, ConfigFile), []byte(`{"profiles":{"from-old-json":{}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r, err := detectAt(t, oldDir, newDir)
@@ -426,10 +426,10 @@ func TestApplyConfigRelocation_IdempotentSkipsExistingNew(t *testing.T) {
 		t.Fatal(err)
 	}
 	// new already has config.yml with distinct content; copy must NOT overwrite.
-	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("credential_ref: google-readonly/new\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("profiles:\n  new: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("credential_ref: google-readonly/old\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(oldDir, ConfigFileYAML), []byte("profiles:\n  old: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(oldDir, OAuthClientFile), []byte("not-secret"), 0o600); err != nil {
@@ -441,7 +441,7 @@ func TestApplyConfigRelocation_IdempotentSkipsExistingNew(t *testing.T) {
 		t.Fatalf("apply: %v", err)
 	}
 	got, _ := os.ReadFile(filepath.Join(newDir, ConfigFileYAML))
-	if !strings.Contains(string(got), "google-readonly/new") {
+	if !strings.Contains(string(got), "new: {}") {
 		t.Errorf("existing new config.yml must not be overwritten, got %q", string(got))
 	}
 	// oauth_client.json (absent in new) gets copied.
@@ -521,8 +521,8 @@ func loadConfigForRuntimeAt(t *testing.T, oldDir, newDir string) (*Config, error
 func TestLoadConfigForRuntime_SoftConflict_ReturnsCanonical(t *testing.T) {
 	oldDir, newDir := reloctest(t)
 	for _, p := range []struct{ dir, content string }{
-		{oldDir, "credential_ref: google-readonly/old\n"},
-		{newDir, "credential_ref: google-readonly/new\n"},
+		{oldDir, "profiles:\n  old: {}\n"},
+		{newDir, "profiles:\n  new: {}\n"},
 	} {
 		if err := os.MkdirAll(p.dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -536,8 +536,8 @@ func TestLoadConfigForRuntime_SoftConflict_ReturnsCanonical(t *testing.T) {
 		t.Fatalf("soft-conflict must return nil error, got %v", err)
 	}
 	// Returns the canonical (new-dir) cfg.
-	if cfg.CredentialRef != "google-readonly/new" {
-		t.Errorf("soft-conflict must return new-dir cfg, got CredentialRef=%q", cfg.CredentialRef)
+	if _, ok := cfg.Profiles["new"]; !ok || len(cfg.Profiles) != 1 {
+		t.Errorf("soft-conflict must return new-dir cfg, got profiles=%v", cfg.ProfileNames())
 	}
 }
 
@@ -545,10 +545,10 @@ func TestLoadConfigForRuntime_MalformedCanonicalUnderConflict_HardFails(t *testi
 	// Both old and new present; new is malformed. detectRelocation returns
 	// ErrRelocationConflict; LoadConfig cannot read the canonical config;
 	// LoadConfigForRuntime must hard-fail instead of returning all-defaults
-	// (which would silently swap CredentialRef back to the default).
+	// (which would silently drop the configured profiles).
 	oldDir, newDir := reloctest(t)
 	for _, p := range []struct{ dir, content string }{
-		{oldDir, "credential_ref: google-readonly/old\n"},
+		{oldDir, "profiles:\n  old: {}\n"},
 		{newDir, "not-valid-yaml: : :\n"},
 	} {
 		if err := os.MkdirAll(p.dir, 0o700); err != nil {
@@ -575,14 +575,14 @@ func TestLoadConfigForRuntime_NoConflict_PassesThrough(t *testing.T) {
 	if err := os.MkdirAll(newDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("credential_ref: google-readonly/only-new\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newDir, ConfigFileYAML), []byte("profiles:\n  only-new: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := loadConfigForRuntimeAt(t, oldDir, newDir)
 	if err != nil {
 		t.Fatalf("err=%v", err)
 	}
-	if cfg.CredentialRef != "google-readonly/only-new" {
-		t.Errorf("got %q, want google-readonly/only-new", cfg.CredentialRef)
+	if _, ok := cfg.Profiles["only-new"]; !ok {
+		t.Errorf("got profiles %v, want only-new", cfg.ProfileNames())
 	}
 }

@@ -21,8 +21,15 @@ const validClientJSONFixture = `{"installed":{"client_id":"123.apps.googleuserco
 const tokenA = `{"access_token":"AAA","refresh_token":"RRR","token_type":"Bearer"}`
 const tokenB = `{"access_token":"BBB","refresh_token":"QQQ","token_type":"Bearer"}`
 
+// defaultRef is the credential ref of the profile `default`, the only one the
+// one-time legacy migration writes to.
+const defaultRef = "google-readonly/default"
+
+// testSel selects the profile `default` explicitly, as --profile default does.
+var testSel = Selection{Name: "default", Ref: defaultRef}
+
 func testCfg() *config.Config {
-	return &config.Config{CredentialRef: config.DefaultCredentialRef}
+	return &config.Config{}
 }
 
 // ---- pure resolver (planMigration) ---------------------------------------
@@ -107,7 +114,7 @@ func TestPlanMigration(t *testing.T) {
 
 func TestStoreRoundTripAndDelete(t *testing.T) {
 	credtest.Setup(t)
-	st, err := openWith(testCfg(), false, false)
+	st, err := openWith(testCfg(), testSel, false, false)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -147,7 +154,7 @@ func TestMigrateTokenFileAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err := openWith(testCfg(), false, true) // runMigration
+	st, err := openWith(testCfg(), testSel, false, true) // runMigration
 	if err != nil {
 		t.Fatalf("migrate open: %v", err)
 	}
@@ -161,7 +168,7 @@ func TestMigrateTokenFileAndIdempotent(t *testing.T) {
 	}
 
 	// Second run: nothing legacy left → no-op, still readable.
-	st2, err := openWith(testCfg(), false, true)
+	st2, err := openWith(testCfg(), testSel, false, true)
 	if err != nil {
 		t.Fatalf("idempotent reopen: %v", err)
 	}
@@ -173,7 +180,7 @@ func TestMigrateTokenFileAndIdempotent(t *testing.T) {
 
 func TestMigrateConflictFailsLoudWithoutLeaking(t *testing.T) {
 	credtest.Setup(t)
-	pre, err := openWith(testCfg(), false, false)
+	pre, err := openWith(testCfg(), testSel, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +195,7 @@ func TestMigrateConflictFailsLoudWithoutLeaking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = openWith(testCfg(), false, true)
+	_, err = openWith(testCfg(), testSel, false, true)
 	if !errors.Is(err, credstore.ErrMigrationConflict) {
 		t.Fatalf("want ErrMigrationConflict, got %v", err)
 	}
@@ -198,7 +205,7 @@ func TestMigrateConflictFailsLoudWithoutLeaking(t *testing.T) {
 	}
 
 	// --overwrite resolves it (forces legacy).
-	st, err := openWith(testCfg(), true, true)
+	st, err := openWith(testCfg(), testSel, true, true)
 	if err != nil {
 		t.Fatalf("overwrite migrate: %v", err)
 	}
@@ -227,7 +234,7 @@ func TestMigrateTokenFile_OldHandRolledPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st, err := openWith(testCfg(), false, true) // runMigration
+	st, err := openWith(testCfg(), testSel, false, true) // runMigration
 	if err != nil {
 		t.Fatalf("migrate open: %v", err)
 	}
@@ -270,7 +277,7 @@ func TestMigrateTokenFile_OldAndNewDivergent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = openWith(testCfg(), false, true)
+	_, err = openWith(testCfg(), testSel, false, true)
 	if err == nil {
 		t.Fatal("divergent old/new token.json must fail loud, got nil")
 	}
@@ -293,18 +300,18 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 		if err := os.WriteFile(legacy, []byte(validClientJSONFixture), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cfg := testCfg()
-		if err := migrateOAuthClientJSON(cfg); err != nil {
+		cfg := &config.Config{}
+		if err := migrateOAuthClientJSON(cfg, defaultRef); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		if _, e := os.Stat(legacy); !os.IsNotExist(e) {
 			t.Fatal("legacy credentials.json must be removed")
 		}
-		if b, e := os.ReadFile(cfg.OAuthClientPath); e != nil || string(b) != validClientJSONFixture {
+		if b, e := os.ReadFile(cfg.OAuthClientPathForRef(defaultRef)); e != nil || string(b) != validClientJSONFixture {
 			t.Fatalf("target not written: %v", e)
 		}
 		// second run is silent / no error (legacy gone)
-		if err := migrateOAuthClientJSON(cfg); err != nil {
+		if err := migrateOAuthClientJSON(cfg, defaultRef); err != nil {
 			t.Fatalf("second run must be a no-op: %v", err)
 		}
 	})
@@ -321,14 +328,14 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 			t.Fatal(err)
 		}
 		activeRef := "google-readonly/work"
-		cfg := &config.Config{CredentialRef: activeRef, OAuthClientPath: target}
-		if err := migrateOAuthClientJSON(cfg); err != nil {
+		cfg := &config.Config{LegacyCredentialRef: activeRef, OAuthClientPath: target}
+		if err := migrateOAuthClientJSON(cfg, activeRef); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		if got := cfg.OAuthClientPathForRef(activeRef); got != target {
 			t.Fatalf("active profile client = %q, want %q", got, target)
 		}
-		if got := cfg.OAuthClientPathForRef(config.DefaultCredentialRef); got != "" {
+		if got := cfg.OAuthClientPathForRef(defaultRef); got != "" {
 			t.Fatalf("default profile client = %q, want no association", got)
 		}
 	})
@@ -341,8 +348,8 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 		target := filepath.Join(dir, "oauth_client.json")
 		_ = os.WriteFile(legacy, []byte(validClientJSONFixture), 0o600)
 		_ = os.WriteFile(target, []byte(validClientJSONFixture), 0o644)
-		cfg := &config.Config{CredentialRef: config.DefaultCredentialRef, OAuthClientPath: target}
-		if err := migrateOAuthClientJSON(cfg); err != nil {
+		cfg := &config.Config{OAuthClientPath: target}
+		if err := migrateOAuthClientJSON(cfg, defaultRef); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		if _, e := os.Stat(legacy); !os.IsNotExist(e) {
@@ -358,8 +365,8 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 		target := filepath.Join(dir, "oauth_client.json")
 		_ = os.WriteFile(legacy, []byte(validClientJSONFixture), 0o600)
 		_ = os.WriteFile(target, []byte("corrupt"), 0o644)
-		cfg := &config.Config{CredentialRef: config.DefaultCredentialRef, OAuthClientPath: target}
-		if err := migrateOAuthClientJSON(cfg); err != nil {
+		cfg := &config.Config{OAuthClientPath: target}
+		if err := migrateOAuthClientJSON(cfg, defaultRef); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		if b, e := os.ReadFile(target); e != nil || string(b) != validClientJSONFixture {
@@ -378,8 +385,8 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 		target := filepath.Join(dir, "oauth_client.json")
 		_ = os.WriteFile(legacy, []byte("garbage"), 0o600)
 		_ = os.WriteFile(target, []byte("also garbage"), 0o644)
-		cfg := &config.Config{CredentialRef: config.DefaultCredentialRef, OAuthClientPath: target}
-		err := migrateOAuthClientJSON(cfg)
+		cfg := &config.Config{OAuthClientPath: target}
+		err := migrateOAuthClientJSON(cfg, defaultRef)
 		if err == nil {
 			t.Fatal("want error when both invalid")
 		}
@@ -395,12 +402,19 @@ func TestMigrateOAuthClientJSON(t *testing.T) {
 func TestOpenMigrationPersistsProfileClientAssociationWithoutToken(t *testing.T) {
 	credtest.Setup(t)
 	dir := credtest.ConfigDir(t)
-	activeRef := "google-readonly/work"
+	// The retired credential_ref names another profile: it no longer steers
+	// anything. The migration writes only into the selected `default`.
+	activeRef := defaultRef
 	configPath, err := config.GetConfigPath()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("credential_ref: "+activeRef+"\n"), config.TokenPerm); err != nil {
+	if err := os.WriteFile(configPath, []byte("credential_ref: google-readonly/work\nprofiles:\n  default: {}\n  work: {}\n"), config.TokenPerm); err != nil {
+		t.Fatal(err)
+	}
+	ClearSelection()
+	t.Cleanup(ClearSelection)
+	if err := Select("default", "default"); err != nil {
 		t.Fatal(err)
 	}
 	legacyPath := filepath.Join(dir, config.CredentialsFile)
@@ -425,10 +439,10 @@ func TestOpenMigrationPersistsProfileClientAssociationWithoutToken(t *testing.T)
 		t.Fatalf("reload config: %v", err)
 	}
 	if got := loaded.OAuthClientPathForRef(activeRef); got != targetPath {
-		t.Fatalf("reloaded work client = %q, want %q", got, targetPath)
+		t.Fatalf("reloaded default client = %q, want %q", got, targetPath)
 	}
-	if got := loaded.OAuthClientPathForRef(config.DefaultCredentialRef); got != "" {
-		t.Fatalf("reloaded default client = %q, want no association", got)
+	if got := loaded.OAuthClientPathForRef("google-readonly/work"); got != "" {
+		t.Fatalf("reloaded work client = %q, want no association", got)
 	}
 	if _, err := os.Stat(targetPath); err != nil {
 		t.Fatalf("migrated OAuth client missing at %s: %v", targetPath, err)
@@ -441,7 +455,7 @@ func TestOpenMigrationPersistsProfileClientAssociationWithoutToken(t *testing.T)
 func TestOpenMigrationRetriesAfterConfigSaveFailure(t *testing.T) {
 	credtest.Setup(t)
 	dir := credtest.ConfigDir(t)
-	activeRef := "google-readonly/work"
+	activeRef := defaultRef
 	legacyPath := filepath.Join(dir, config.CredentialsFile)
 	if err := os.WriteFile(legacyPath, []byte(validClientJSONFixture), config.TokenPerm); err != nil {
 		t.Fatal(err)
@@ -454,8 +468,8 @@ func TestOpenMigrationRetriesAfterConfigSaveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	first := &config.Config{CredentialRef: activeRef}
-	if _, err := openWith(first, false, true); err == nil {
+	first := &config.Config{}
+	if _, err := openWith(first, testSel, false, true); err == nil {
 		t.Fatal("expected config save failure")
 	}
 	if _, err := os.Stat(legacyPath); err != nil {
@@ -472,8 +486,8 @@ func TestOpenMigrationRetriesAfterConfigSaveFailure(t *testing.T) {
 	if err := os.Remove(configPath); err != nil {
 		t.Fatal(err)
 	}
-	second := &config.Config{CredentialRef: activeRef}
-	st, err := openWith(second, false, true)
+	second := &config.Config{}
+	st, err := openWith(second, testSel, false, true)
 	if err != nil {
 		t.Fatalf("retry migration: %v", err)
 	}

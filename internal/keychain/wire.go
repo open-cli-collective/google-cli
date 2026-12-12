@@ -1,6 +1,13 @@
 package keychain
 
-import "sync"
+import (
+	"fmt"
+	"sync"
+
+	"github.com/open-cli-collective/cli-common/credstore"
+
+	"github.com/open-cli-collective/google-cli/internal/config"
+)
 
 var (
 	backendMu         sync.RWMutex
@@ -30,30 +37,49 @@ func GetBackendFlagOverride() (value string, flagSet bool) {
 }
 
 var (
-	credRefMu         sync.RWMutex
-	credRefFlagValue  string
-	credRefFlagWasSet bool
+	selectionMu sync.RWMutex
+	selection   Selection
+	selected    bool
 )
 
-// SetCredentialRefOverride records the service-qualified --profile selection for the next
-// keychain.Open* call. Called by root.WireCredentialRefSelection at
-// PersistentPreRunE time. Mirrors SetBackendFlagOverride: a persistent flag
-// can't be threaded through the parameterless keychain.Open() the read
-// commands call, so it is recorded here and read back at the single
-// resolution site (open). flagSet matches cobra's pflag.Flag.Changed — true
-// when the user passed --profile on the command line, regardless of value.
-func SetCredentialRefOverride(value string, flagSet bool) {
-	credRefMu.Lock()
-	defer credRefMu.Unlock()
-	credRefFlagValue = value
-	credRefFlagWasSet = flagSet
+// Selection is the profile a command acts on, as the --profile guard
+// resolved it: the configured name and the credential ref its token lives
+// under (<service>/<credential segment>; the segment differs from the name
+// after a rename).
+type Selection struct {
+	Name string
+	Ref  string
 }
 
-// GetCredentialRefOverride returns the current profile override and whether it
-// was set. The flag-set vs unset distinction lets an explicit empty value be
-// told apart from "no flag".
-func GetCredentialRefOverride() (value string, flagSet bool) {
-	credRefMu.RLock()
-	defer credRefMu.RUnlock()
-	return credRefFlagValue, credRefFlagWasSet
+// Select records the profile the running command acts on, for every later
+// keychain.Open* call. Called by the root's PersistentPreRunE once
+// profilecmd.Check has accepted --profile. A persistent flag can't be
+// threaded through the parameterless keychain.Open() the commands call, so it
+// is recorded here and read back at the single resolution site (open).
+func Select(name, segment string) error {
+	ref, err := credstore.FormatRef(config.ServiceName(), segment)
+	if err != nil {
+		return fmt.Errorf("profile %q: %w", name, err)
+	}
+	selectionMu.Lock()
+	defer selectionMu.Unlock()
+	selection = Selection{Name: name, Ref: ref}
+	selected = true
+	return nil
+}
+
+// ClearSelection forgets the selected profile (an exempt command, or a test
+// resetting state).
+func ClearSelection() {
+	selectionMu.Lock()
+	defer selectionMu.Unlock()
+	selection = Selection{}
+	selected = false
+}
+
+// Selected returns the selected profile, and false when none was selected.
+func Selected() (Selection, bool) {
+	selectionMu.RLock()
+	defer selectionMu.RUnlock()
+	return selection, selected
 }

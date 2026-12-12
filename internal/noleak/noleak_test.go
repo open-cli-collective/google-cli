@@ -50,11 +50,22 @@ func canaries() []string {
 
 const clientJSON = `{"installed":{"client_id":"123.apps.googleusercontent.com","project_id":"p","auth_uri":"https://accounts.google.com/o/oauth2/auth","token_uri":"https://oauth2.googleapis.com/token","client_secret":"deployment-not-secret","redirect_uris":["http://localhost"]}}`
 
+// setupProfile is credtest.Setup plus naming the profile `default`, as
+// --profile default does: every account command acts on a named profile.
+func setupProfile(t *testing.T) {
+	t.Helper()
+	credtest.Setup(t)
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
+}
+
 // seed plants a valid oauth_client.json + a keyring token whose access/refresh
 // values are the canaries, and returns the config dir.
 func seed(t *testing.T) string {
 	t.Helper()
-	credtest.Setup(t)
+	setupProfile(t)
 	dir := credtest.ConfigDir(t)
 	if err := os.WriteFile(filepath.Join(dir, config.OAuthClientFile), []byte(clientJSON), 0o644); err != nil {
 		t.Fatal(err)
@@ -107,7 +118,7 @@ func TestConfigClearNeverLeaks(t *testing.T) {
 }
 
 func TestSetCredentialNeverLeaks(t *testing.T) {
-	credtest.Setup(t)
+	setupProfile(t)
 	blob := `{"access_token":"` + access + `","refresh_token":"` + refresh + `","token_type":"Bearer"}`
 	cmd := setcred.NewCmd()
 	cmd.SetArgs([]string{"--key", keychain.KeyOAuthToken, "--stdin"})
@@ -202,7 +213,7 @@ func TestMigrationSignal_TextFlushesToStderrOnce(t *testing.T) {
 // via config test, which runs keychain.Open() — migrating a planted legacy
 // token — then fails creating the Gmail client with no network).
 func TestMigrationSignal_SurvivesDownstreamError(t *testing.T) {
-	credtest.Setup(t)
+	setupProfile(t)
 	dir := credtest.ConfigDir(t)
 	_ = os.WriteFile(filepath.Join(dir, config.OAuthClientFile), []byte(clientJSON), 0o644)
 	if err := os.WriteFile(filepath.Join(dir, "token.json"),

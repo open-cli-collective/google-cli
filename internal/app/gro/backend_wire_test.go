@@ -8,9 +8,10 @@ import (
 	"github.com/spf13/cobra"
 
 	cccredstore "github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 
 	"github.com/open-cli-collective/google-cli/internal/keychain"
-	"github.com/open-cli-collective/google-cli/internal/rootutil"
 )
 
 const serviceName = "google-readonly"
@@ -26,17 +27,17 @@ const serviceName = "google-readonly"
 func resetState(t *testing.T) {
 	t.Helper()
 	keychain.SetBackendFlagOverride("", false)
-	keychain.SetCredentialRefOverride("", false)
+	keychain.ClearSelection()
 	resetRootFlag(t, cccredstore.BackendFlagName)
-	resetRootFlag(t, rootutil.ProfileFlagName)
+	resetRootFlag(t, profile.FlagName)
 	// rootCmd.SetArgs mutates package-level state; if a test panics before
 	// the next test calls SetArgs, a stale slice could bleed in (notably
 	// under `go test -shuffle=on`). Clear it on cleanup.
 	t.Cleanup(func() {
 		keychain.SetBackendFlagOverride("", false)
-		keychain.SetCredentialRefOverride("", false)
+		keychain.ClearSelection()
 		resetRootFlag(t, cccredstore.BackendFlagName)
-		resetRootFlag(t, rootutil.ProfileFlagName)
+		resetRootFlag(t, profile.FlagName)
 		rootCmd.SetArgs(nil)
 	})
 }
@@ -50,12 +51,13 @@ func resetRootFlag(t *testing.T, name string) {
 }
 
 // newProbeCmd returns a no-op subcommand used to exercise the root's
-// PersistentPreRunE through a real Execute() call.
+// PersistentPreRunE through a real Execute() call. It is marked as touching
+// no account, so the backend wiring is tested apart from the --profile guard.
 func newProbeCmd(name string) *cobra.Command {
-	return &cobra.Command{
+	return profilecmd.NoProfile(&cobra.Command{
 		Use:  name,
 		RunE: func(*cobra.Command, []string) error { return nil },
-	}
+	})
 }
 
 // removeChild detaches a child added during a test so package-level

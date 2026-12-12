@@ -36,7 +36,7 @@ func TestPersistentTokenSource_RefreshPersistsToCapturedRef(t *testing.T) {
 	persistCalls := 0
 	persist := func(tok *oauth2.Token) error {
 		persistCalls++
-		st, err := openWith(&config.Config{CredentialRef: ref}, false, false)
+		st, err := openWith(&config.Config{}, Selection{Ref: ref}, false, false)
 		if err != nil {
 			return err
 		}
@@ -61,7 +61,7 @@ func TestPersistentTokenSource_RefreshPersistsToCapturedRef(t *testing.T) {
 	}
 
 	// The refreshed token landed under the CAPTURED ref/key, and nothing else.
-	st, err := openWith(&config.Config{CredentialRef: ref}, false, false)
+	st, err := openWith(&config.Config{}, Selection{Ref: ref}, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

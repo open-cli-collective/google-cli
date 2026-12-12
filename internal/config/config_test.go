@@ -178,8 +178,9 @@ func TestLoadConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.CredentialRef != DefaultCredentialRef {
-			t.Errorf("got %v, want %v", cfg.CredentialRef, DefaultCredentialRef)
+		// No profile is invented: there is no default profile.
+		if len(cfg.Profiles) != 0 || cfg.LegacyCredentialRef != "" {
+			t.Errorf("fresh config = %+v, want no profiles and no credential_ref", cfg)
 		}
 	})
 
@@ -189,18 +190,18 @@ func TestLoadConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(`{"credential_ref":"google-readonly/legacy"}`), TokenPerm); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(`{"profiles":{"legacy":{}}}`), TokenPerm); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, ConfigFileYAML), []byte("credential_ref: google-readonly/yml\n"), TokenPerm); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, ConfigFileYAML), []byte("profiles:\n  yml: {}\n"), TokenPerm); err != nil {
 			t.Fatal(err)
 		}
 		cfg, err := LoadConfig()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.CredentialRef != "google-readonly/yml" {
-			t.Errorf("config.yml must win: got %v, want google-readonly/yml", cfg.CredentialRef)
+		if got := cfg.ProfileNames(); len(got) != 1 || got[0] != "yml" {
+			t.Errorf("config.yml must win: got profiles %v, want [yml]", got)
 		}
 	})
 
@@ -211,7 +212,7 @@ func TestLoadConfig(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		configData := `{"credential_ref":"google-readonly/from-json"}`
+		configData := `{"profiles":{"from-json":{}}}`
 		if err := os.WriteFile(filepath.Join(dir, ConfigFile), []byte(configData), TokenPerm); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -220,8 +221,8 @@ func TestLoadConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if cfg.CredentialRef != "google-readonly/from-json" {
-			t.Errorf("got %v, want google-readonly/from-json", cfg.CredentialRef)
+		if got := cfg.ProfileNames(); len(got) != 1 || got[0] != "from-json" {
+			t.Errorf("got profiles %v, want [from-json]", got)
 		}
 	})
 
@@ -301,7 +302,7 @@ func TestSaveConfig(t *testing.T) {
 	t.Run("saves config to file", func(t *testing.T) {
 		hermeticConfig(t)
 
-		cfg := &Config{CredentialRef: "google-readonly/test"}
+		cfg := &Config{LegacyCredentialRef: "google-readonly/test", Profiles: map[string]ProfileConfig{"test": {}}}
 		err := SaveConfig(cfg)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -312,20 +313,24 @@ func TestSaveConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !strings.Contains(string(data), "credential_ref: google-readonly/test") {
-			t.Errorf("expected %q to contain credential_ref", string(data))
+		if !strings.Contains(string(data), "test: {}") {
+			t.Errorf("expected %q to contain the profile", string(data))
+		}
+		// The retired credential_ref is dropped on save.
+		if strings.Contains(string(data), "credential_ref") {
+			t.Errorf("saved config %q kept the retired credential_ref", string(data))
 		}
 	})
 
 	t.Run("overwrites existing config", func(t *testing.T) {
 		hermeticConfig(t)
 
-		cfg1 := &Config{CredentialRef: "google-readonly/a"}
+		cfg1 := &Config{Profiles: map[string]ProfileConfig{"a": {}}}
 		if err := SaveConfig(cfg1); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		cfg2 := &Config{CredentialRef: "google-readonly/b"}
+		cfg2 := &Config{Profiles: map[string]ProfileConfig{"b": {}}}
 		if err := SaveConfig(cfg2); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -334,8 +339,8 @@ func TestSaveConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if loaded.CredentialRef != "google-readonly/b" {
-			t.Errorf("got %v, want google-readonly/b", loaded.CredentialRef)
+		if got := loaded.ProfileNames(); len(got) != 1 || got[0] != "b" {
+			t.Errorf("got profiles %v, want [b]", got)
 		}
 	})
 
@@ -368,7 +373,6 @@ func TestSaveConfig(t *testing.T) {
 	t.Run("writes profile state without legacy top-level fallback", func(t *testing.T) {
 		hermeticConfig(t)
 		cfg := &Config{
-			CredentialRef:   DefaultCredentialRef,
 			OAuthClientPath: "/tmp/legacy-client.json",
 			GrantedScopes:   []string{"scope-a"},
 		}
@@ -388,7 +392,7 @@ func TestSaveConfig(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := loaded.OAuthClientPathForRef(DefaultCredentialRef); got != "/tmp/legacy-client.json" {
+		if got := loaded.OAuthClientPathForRef("google-readonly/default"); got != "/tmp/legacy-client.json" {
 			t.Fatalf("canonical profile client = %q", got)
 		}
 	})

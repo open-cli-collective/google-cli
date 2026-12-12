@@ -1,5 +1,5 @@
 // Package grw declares google-readwrite's CLI identity: the config/
-// keyring directory name, default credential ref, product name, and the OAuth
+// keyring directory name, product name, and the OAuth
 // scope set this CLI requests. It is the single place that defines what makes
 // this binary "grw" as opposed to gro.
 //
@@ -59,7 +59,6 @@ var ScopeDescriptions = map[string]string{
 func Identity() config.Identity {
 	return config.Identity{
 		DirName:           "google-readwrite",
-		DefaultRef:        "google-readwrite/default",
 		ProductName:       "grw",
 		Scopes:            Scopes,
 		ScopeDescriptions: ScopeDescriptions,
