@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"strings"
@@ -107,8 +108,16 @@ func TestRenameKeepsSegmentAndState(t *testing.T) {
 	})
 	seedToken(t, "google-readonly/default")
 
+	var note bytes.Buffer
+	origStderr := Stderr
+	Stderr = &note
+	t.Cleanup(func() { Stderr = origStderr })
 	if err := (Host{}).Rename("default", "work"); err != nil {
 		t.Fatal(err)
+	}
+	// The person is told the rename is invisible to an older release.
+	if !strings.Contains(note.String(), "before 3.0") || !strings.Contains(note.String(), "profiles rename work default") {
+		t.Errorf("rename note = %q, want the downgrade warning", note.String())
 	}
 	cfg, err := config.LoadConfig()
 	if err != nil {
@@ -129,9 +138,13 @@ func TestRenameKeepsSegmentAndState(t *testing.T) {
 	if !hasToken(t, "google-readonly/default") {
 		t.Fatal("rename touched the token")
 	}
-	// Renaming back clears the pointer.
+	// Renaming back clears the pointer, and there is nothing to warn about.
+	note.Reset()
 	if err := (Host{}).Rename("work", "default"); err != nil {
 		t.Fatal(err)
+	}
+	if note.Len() != 0 {
+		t.Errorf("rename back printed %q, want nothing", note.String())
 	}
 	cfg, _ = config.LoadConfig()
 	if cfg.Profiles["default"].CredentialProfile != "" {

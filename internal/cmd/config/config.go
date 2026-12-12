@@ -238,6 +238,10 @@ func runTest(cmd *cobra.Command, _ []string) error {
 	if !has {
 		_ = st.Close()
 		fmt.Println("  OAuth token: Not found")
+		if hint := keychain.LegacyTokenHint(st.Ref()); hint != "" {
+			fmt.Println()
+			fmt.Println("Note: " + hint + ".")
+		}
 		fmt.Println()
 		fmt.Printf("Run '%s --profile %s init' to authenticate.\n", config.ProductName(), st.ProfileName())
 		return fmt.Errorf("no OAuth token found")

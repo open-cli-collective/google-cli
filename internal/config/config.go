@@ -508,11 +508,16 @@ func loadLegacyJSON(cfg *Config) error {
 // they were written, or `default` when it named none (the only profile a
 // config from before profiles could have meant). Used for that one-time
 // attribution only; it selects nothing.
+//
+// The owner is resolved through the credential segment, so a profile renamed
+// away from `default` (credential_profile: default) still owns that state and
+// no second profile is ever created on that segment.
 func (c *Config) legacyOwner() (string, error) {
-	if c.LegacyCredentialRef == "" {
-		return legacyDefaultProfile, nil
+	ref := c.LegacyCredentialRef
+	if ref == "" {
+		ref = serviceName() + "/" + legacyDefaultProfile
 	}
-	return c.profileKeyForRef(c.LegacyCredentialRef)
+	return c.profileKeyForRef(ref)
 }
 
 // legacyDefaultProfile is the profile a pre-profile config's top-level
@@ -569,9 +574,13 @@ func (c *Config) applyDefaults() error {
 			c.Profiles[active] = legacy
 		}
 	}
-	if c.OAuthClientPath != "" {
-		c.OAuthClientPath = ExpandPath(c.OAuthClientPath)
-	}
+	// The attribution is one-shot: once the legacy state lives under its
+	// profile, the in-memory top-level fields are cleared, so a later save
+	// (after a rename or remove) can never attribute them again and resurrect
+	// a profile on a segment another profile holds.
+	c.OAuthClientPath = ""
+	c.GrantedScopes = nil
+	c.LegacyCredentialRef = ""
 	return nil
 }
 

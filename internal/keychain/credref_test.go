@@ -2,10 +2,13 @@ package keychain
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/open-cli-collective/cli-common/profile"
 
+	"github.com/open-cli-collective/google-cli/internal/config"
 	"github.com/open-cli-collective/google-cli/internal/credtest"
 )
 
@@ -124,4 +127,28 @@ func TestOpenRefExplicitRef(t *testing.T) {
 		t.Errorf("ProfileName = %q, want home", st.ProfileName())
 	}
 	_ = st.Close()
+}
+
+// TestLegacyTokenHint: a non-default profile with no token is told where a
+// pending pre-profile token goes; `default` (which migrates it) and a clean
+// install get no hint.
+func TestLegacyTokenHint(t *testing.T) {
+	credtest.Setup(t)
+	if got := LegacyTokenHint("google-readonly/work"); got != "" {
+		t.Fatalf("hint with no legacy token = %q", got)
+	}
+	path, err := config.GetTokenPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"access_token":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := LegacyTokenHint("google-readonly/work")
+	if !strings.Contains(got, "--profile default") || !strings.Contains(got, "profiles rename default <name>") {
+		t.Fatalf("hint = %q, want it to name --profile default and the rename", got)
+	}
+	if got := LegacyTokenHint("google-readonly/default"); got != "" {
+		t.Fatalf("hint for default = %q, want none", got)
+	}
 }

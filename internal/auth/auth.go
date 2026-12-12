@@ -129,6 +129,10 @@ func clientFromStore(ctx context.Context, st *keychain.Store) (*http.Client, err
 	tok, err := st.Token()
 	if err != nil {
 		_ = st.Close()
+		if hint := keychain.LegacyTokenHint(ref); hint != "" && errors.Is(err, keychain.ErrTokenNotFound) {
+			return nil, fmt.Errorf("no OAuth token stored for profile %s (credential %s); %s: %w",
+				name, st.Ref(), hint, err)
+		}
 		return nil, fmt.Errorf("no OAuth token stored for profile %s (credential %s) - run '%s --profile %s init' first: %w",
 			name, st.Ref(), config.ProductName(), name, err)
 	}

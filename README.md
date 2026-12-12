@@ -90,14 +90,16 @@ Exit codes:
 
 | Exit | When |
 | --- | --- |
-| 2 | `--profile` is missing (the error lists the configured profiles), names a profile that is not configured, or is not a valid name; `GOOGLE_READONLY_CREDENTIAL_REF` / `GOOGLE_READWRITE_CREDENTIAL_REF` is set without `--profile`; `profiles remove` without `--force` and without a terminal to ask on. |
+| 2 | `--profile` is missing (the error lists the configured profiles), names a profile that is not configured, or is not a valid name; `GOOGLE_READONLY_CREDENTIAL_REF` / `GOOGLE_READWRITE_CREDENTIAL_REF` is set without `--profile`; `profiles add` / `profiles rename` onto an existing profile name, or onto a credential segment another profile still holds; `profiles remove` without `--force` and without a terminal to ask on. |
 | 1 | Any other failure, or a declined `profiles remove`. |
 
 The retired selectors pick nothing. The top-level `credential_ref` in `config.yml` is ignored and dropped on the next save. `GOOGLE_READONLY_CREDENTIAL_REF` and `GOOGLE_READWRITE_CREDENTIAL_REF` are refused by name and their values are never read. `profiles use` is removed.
 
 A profile named `default` is an ordinary profile: name it with `--profile default` like any other. To give it the name of the account it holds, run `gro profiles rename default <name>`; its token stays under its keyring name.
 
-The token is stored under `<service>/<credential segment>` (`google-readonly/work`, `google-readwrite/work`). The segment is the profile's name unless the profile was renamed after it signed in. `credential_profile` is forward-only: a release from before it reads a renamed profile under its new name and finds no token, so before downgrading, rename the profile back to its segment.
+The token is stored under `<service>/<credential segment>` (`google-readonly/work`, `google-readwrite/work`). The segment is the profile's name unless the profile was renamed after it signed in. `credential_profile` is forward-only: a release from before 3.0 reads a renamed profile under its new name and finds no token, so before downgrading, rename the profile back to its segment. `profiles rename` prints this when it records `credential_profile`.
+
+A token stored before profiles existed (token.json, or the old login Keychain item) migrates only into the profile `default`. If another profile finds no token while such a token is still on disk, the error says so: run `gro profiles add default` if needed, `gro --profile default config test`, then `gro profiles rename default <name>`.
 
 ## Documentation
 

@@ -564,3 +564,40 @@ func targetStateStr(exists bool, data []byte) string {
 	}
 	return "sha256:" + fingerprint(data)
 }
+
+// LegacyTokenHint explains a missing token on a profile other than
+// `default` when a pre-credstore token (token.json, or the old login
+// Keychain item) is still waiting to be migrated: that token only ever
+// migrates into the `default` segment (see LegacySegment), so the person
+// is told where it goes instead of seeing only "no token". It reads no
+// secret: files are only stat-ed and the Keychain lookup reads attributes,
+// never the password. "" when there is nothing to say.
+func LegacyTokenHint(ref string) string {
+	if legacyTarget(ref) || !legacyTokenPresent() {
+		return ""
+	}
+	prod := config.ProductName()
+	return fmt.Sprintf("a token from before profiles is still waiting to be migrated; it migrates only into the profile `default`: "+
+		"run '%s profiles add default' (if needed) and '%s --profile default config test', then '%s profiles rename default <name>' to name it",
+		prod, prod, prod)
+}
+
+// legacyTokenPresent reports whether a legacy token source exists, without
+// reading its value.
+func legacyTokenPresent() bool {
+	paths := []func() (string, error){config.GetTokenPath, config.OldHandRolledTokenPath}
+	for _, p := range paths {
+		if path, err := p(); err == nil {
+			if info, serr := os.Stat(path); serr == nil && info.Size() > 0 {
+				return true
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" && os.Getenv(legacyKeychainScanDisabledEnv) == "" {
+		// No -w: prints the item's attributes, not its password.
+		err := exec.Command("security", "find-generic-password", //nolint:gosec // G204: args are package consts passed as argv, no shell
+			"-s", legacyKeychainService(), "-a", KeyOAuthToken).Run()
+		return err == nil
+	}
+	return false
+}

@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestConfigFromBeforeRequiredProfileLoads: a config written before the required-profile
@@ -117,5 +119,133 @@ func TestRenamedProfileStateFollowsSegment(t *testing.T) {
 	}
 	if loaded.Profiles["work"].CredentialProfile != "default" {
 		t.Fatalf("credential_profile lost on save/load: %+v", loaded.Profiles["work"])
+	}
+}
+
+// TestLegacyTopLevelStateNeverResurrectsAProfile: a pre-profiles config
+// (top-level oauth_client_path / granted_scopes, no credential_ref) loads
+// into `default`; renaming or removing `default` and saving must not bring a
+// `default` profile back, and no two profiles may share a credential segment.
+func TestLegacyTopLevelStateNeverResurrectsAProfile(t *testing.T) {
+	write := func(t *testing.T) {
+		t.Helper()
+		hermeticConfig(t)
+		data := "oauth_client_path: /legacy.json\ngranted_scopes: [s]\n"
+		if err := os.WriteFile(filepath.Join(mustConfigDir(t), ConfigFileYAML), []byte(data), TokenPerm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	segments := func(t *testing.T, cfg *Config) {
+		t.Helper()
+		seen := map[string]string{}
+		for name, p := range cfg.Profiles {
+			seg := p.CredentialSegment(name)
+			if other, dup := seen[seg]; dup {
+				t.Fatalf("profiles %q and %q share credential segment %q", name, other, seg)
+			}
+			seen[seg] = name
+		}
+	}
+
+	t.Run("rename", func(t *testing.T) {
+		write(t)
+		if err := UpdateConfig(func(c *Config) error { return c.ProfileSet().Rename("default", "work", "gro") }); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(cfg.ProfileNames(), ","); got != "work" {
+			t.Fatalf("profiles after rename = %s, want work", got)
+		}
+		w := cfg.Profiles["work"]
+		if w.CredentialProfile != "default" || w.OAuthClientPath != "/legacy.json" {
+			t.Fatalf("work = %+v", w)
+		}
+		segments(t, cfg)
+		// A second save must not re-attribute anything either.
+		if err := SaveConfig(cfg); err != nil {
+			t.Fatal(err)
+		}
+		again, _ := LoadConfig()
+		if got := strings.Join(again.ProfileNames(), ","); got != "work" {
+			t.Fatalf("profiles after re-save = %s, want work", got)
+		}
+	})
+
+	t.Run("remove", func(t *testing.T) {
+		write(t)
+		if err := UpdateConfig(func(c *Config) error {
+			_, err := c.ProfileSet().Remove("default", "gro")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.Profiles) != 0 {
+			t.Fatalf("profiles after remove = %v, want none", cfg.ProfileNames())
+		}
+	})
+}
+
+// TestUpdateConfigLock: UpdateConfig holds the write lock, a held lock makes
+// a second writer wait (and fail after lockWait), and a stale lock is taken
+// over.
+func TestUpdateConfigLock(t *testing.T) {
+	hermeticConfig(t)
+	origWait, origStale := lockWait, lockStale
+	t.Cleanup(func() { lockWait, lockStale = origWait, origStale })
+	lockWait = 200 * time.Millisecond
+
+	unlock, err := LockConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateConfig(func(*Config) error { return nil }); err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("UpdateConfig under a held lock = %v, want a locked error", err)
+	}
+	unlock()
+
+	// Concurrent adds both land.
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	lockWait = 5 * time.Second
+	for _, name := range []string{"a", "b"} {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			errs <- UpdateConfig(func(c *Config) error { return c.ProfileSet().Add(name) })
+		}(name)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, _ := LoadConfig()
+	if got := strings.Join(cfg.ProfileNames(), ","); got != "a,b" {
+		t.Fatalf("profiles after concurrent adds = %s, want a,b", got)
+	}
+
+	// A lock left by a crashed process is taken over once stale.
+	path := filepath.Join(mustConfigDir(t), lockFileName)
+	if err := os.WriteFile(path, []byte("1\n"), TokenPerm); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateConfig(func(c *Config) error { return c.ProfileSet().Add("c") }); err != nil {
+		t.Fatalf("stale lock not taken over: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("lock file left behind: %v", err)
 	}
 }

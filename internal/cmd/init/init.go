@@ -151,7 +151,9 @@ type initDeps struct {
 	GmailVerify func(ctx context.Context) (string, error) // returns email
 	PeopleGetMe func(ctx context.Context) (*people.Profile, error)
 
-	// User-config plumbing.
+	// User-config plumbing. LockConfig is held across each load-modify-save
+	// of config.yml so a concurrent invocation's change is not overwritten.
+	LockConfig    func() (func(), error)
 	LoadConfig    func() (*config.Config, error)
 	SaveConfig    func(cfg *config.Config) error
 	GetConfigPath func() (string, error)
@@ -244,6 +246,7 @@ func defaultDeps() initDeps {
 			}
 			return c.GetMe(ctx)
 		},
+		LockConfig:    config.LockConfig,
 		LoadConfig:    config.LoadConfigForRuntime,
 		SaveConfig:    config.SaveConfig,
 		GetConfigPath: config.GetConfigPath,
@@ -486,7 +489,11 @@ func runWith(ctx context.Context, d initDeps, opts *initOptions) error {
 	}
 
 	// Step 5: persist the selected profile's granted scopes (creates config.yml
-	// if missing).
+	// if missing), under the config write lock.
+	unlock, lockErr := lockConfig(d)
+	if lockErr != nil {
+		return fmt.Errorf("saving granted scopes: %w", lockErr)
+	}
 	cfg, cfgErr := d.LoadConfig()
 	if cfgErr != nil {
 		d.View.Error("Warning: loading config to save granted scopes: %v", cfgErr)
@@ -506,6 +513,7 @@ func runWith(ctx context.Context, d initDeps, opts *initOptions) error {
 			d.View.Error("Warning: saving granted scopes: %v", saveErr)
 		}
 	}
+	unlock()
 
 	// Step 7: verify the token works. Gmail is verified for every CLI built on
 	// this wizard. The People API is verified — and its profile one-liner
@@ -552,6 +560,14 @@ func finishRun(d initDeps, profile, targetRef string) error {
 	d.View.Println("")
 	d.View.Printf("Use it with: %s --profile %s <command>\n", config.ProductName(), profile)
 	return nil
+}
+
+// lockConfig takes the config.yml write lock when the deps provide one.
+func lockConfig(d initDeps) (func(), error) {
+	if d.LockConfig == nil {
+		return func() {}, nil
+	}
+	return d.LockConfig()
 }
 
 // profileScope is the OAuth scope that gates People-API verification and the
@@ -888,6 +904,11 @@ func ensureCredentialsForRef(d initDeps, opts *initOptions, credPath, targetRef 
 // the existing bytes before recording that exact path for targetRef, and never
 // consults another profile's state.
 func associateExistingProfileClient(d initDeps, credPath, targetRef string) error {
+	unlock, err := lockConfig(d)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfg, err := d.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("loading profile config: %w", err)
@@ -944,6 +965,11 @@ func importProfileJSON(d initDeps, blob []byte, targetRef, fallbackPath string) 
 		return writeCredentials(d, fallbackPath, blob)
 	}
 
+	unlock, err := lockConfig(d)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cfg, err := d.LoadConfig()
 	if err != nil {
 		return fmt.Errorf("loading profile config: %w", err)
