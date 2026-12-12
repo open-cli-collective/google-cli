@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/cobra"
 
 	cccredstore "github.com/open-cli-collective/cli-common/credstore"
-	"github.com/open-cli-collective/cli-common/profile"
 	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 
 	profilescmd "github.com/open-cli-collective/google-cli/internal/cmd/profiles"
@@ -31,24 +30,18 @@ import (
 
 // AddGlobalFlags registers the standard persistent flags on cmd, binding
 // verbose and noColor to the given pointers. --profile is not among them:
-// AttachProfiles registers it with the `profiles` command, after these.
+// AttachProfiles (profilecmd.Attach) registers it with the `profiles`
+// command.
 func AddGlobalFlags(cmd *cobra.Command, verbose, noColor *bool) {
 	cmd.PersistentFlags().BoolVarP(verbose, "verbose", "v", false, "Enable verbose output for debugging")
 	cmd.PersistentFlags().BoolVar(noColor, "no-color", false, "Disable colored output")
 	cmd.PersistentFlags().String(cccredstore.BackendFlagName, "", cccredstore.BackendFlagUsage())
 }
 
-// AttachProfiles registers the persistent --profile flag and the `profiles
-// list|add|rename|remove` command (cli-common profilecmd) on root. Call it
-// after AddGlobalFlags.
+// AttachProfiles registers the persistent --profile flag (cli-common's
+// profile.FlagUsage help text) and the `profiles list|add|rename|remove`
+// command (cli-common profilecmd) on root.
 func AttachProfiles(root *cobra.Command, bin string) *cobra.Command {
-	// Registered here first (Attach keeps an existing --profile) so the help
-	// reads `--profile string`: pflag would take the backquoted command in
-	// cli-common's usage text as the flag's value name.
-	root.PersistentFlags().String(profile.FlagName, "",
-		"Profile (one account) this command acts on. Required by every command that "+
-			"touches an account or its credentials; there is no default. "+
-			"'"+bin+" profiles list' names them.")
 	return profilecmd.Attach(root, bin, profilescmd.Host{})
 }
 

@@ -302,9 +302,16 @@ func Run(t *testing.T, root *cobra.Command, bin, service, mailLeaf string) {
 	})
 
 	t.Run("profiles use is gone", func(t *testing.T) {
-		cmd, _, err := root.Find([]string{"profiles", "use"})
-		if err == nil && cmd.Name() == "use" {
-			t.Fatal("`profiles use` still exists; nothing is current any more")
+		setup(t)
+		_, err := exec(t, "profiles", "use", "work")
+		if err == nil {
+			t.Fatal("`profiles use` still runs; nothing is current any more")
+		}
+		if code := rootutil.ExitCode(err); code != 2 {
+			t.Errorf("profiles use: exit %d, want 2 (err: %v)", code, err)
+		}
+		if _, ok := keychain.Selected(); ok {
+			t.Error("profiles use selected a profile")
 		}
 	})
 }
