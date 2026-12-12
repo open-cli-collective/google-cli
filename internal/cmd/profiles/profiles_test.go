@@ -207,3 +207,71 @@ func TestRemoveKeepsEntryWhenDeleteFails(t *testing.T) {
 		t.Errorf("profiles = %q, want none", got)
 	}
 }
+
+// TestRemoveDeletesCredentialsOutsideTheLock: the keyring delete (which can
+// wait on a Keychain or passphrase prompt) runs without the config lock, so
+// another writer can commit meanwhile and is kept.
+func TestRemoveDeletesCredentialsOutsideTheLock(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "work": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		// Would wait out the lock (and fail) if Remove still held it.
+		return config.UpdateConfig(func(c *config.Config) error { return c.ProfileSet().Add("other") })
+	}
+	if err := (Host{}).Remove("home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadNames(t); got != "other,work" {
+		t.Errorf("profiles = %q, want other,work", got)
+	}
+}
+
+// TestRemoveRefusesAProfileChangedMeanwhile: when another invocation
+// removed the profile and renamed a different one onto its name while its
+// credentials were being deleted, the entry now holds another account's
+// segment and is not removed.
+func TestRemoveRefusesAProfileChangedMeanwhile(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "q": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		return config.UpdateConfig(func(c *config.Config) error {
+			set := c.ProfileSet()
+			if _, err := set.Remove("home", "gro"); err != nil {
+				return err
+			}
+			return set.Rename("q", "home", "gro")
+		})
+	}
+	err := (Host{}).Remove("home")
+	if err == nil || !strings.Contains(err.Error(), "changed while it was being removed") {
+		t.Fatalf("Remove err = %v, want a changed-meanwhile refusal", err)
+	}
+	if got := loadNames(t); got != "home" {
+		t.Errorf("profiles = %q, want home (segment q) kept", got)
+	}
+}
+
+// TestRemoveOfAProfileRemovedMeanwhileSucceeds: another invocation that
+// removed the same profile first leaves nothing to do.
+func TestRemoveOfAProfileRemovedMeanwhileSucceeds(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "work": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		return config.UpdateConfig(func(c *config.Config) error {
+			_, err := c.ProfileSet().Remove("home", "gro")
+			return err
+		})
+	}
+	if err := (Host{}).Remove("home"); err != nil {
+		t.Fatalf("Remove = %v, want success", err)
+	}
+	if got := loadNames(t); got != "work" {
+		t.Errorf("profiles = %q, want work", got)
+	}
+}

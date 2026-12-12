@@ -73,18 +73,53 @@ func (Host) Rename(from, to string) error {
 // Remove deletes the profile's token under its credential segment (an
 // absent token counts as deleted), then its config entry, so a remove
 // interrupted between the two finishes when run again.
+//
+// The keyring delete runs outside the config lock: it can wait on a
+// Keychain unlock or a passphrase prompt for as long as the person takes,
+// and holding the lock that long would block every other writer. The lock
+// is held only to read the segment, and again to drop the entry. The second
+// step refuses if the profile was renamed onto another segment, or replaced,
+// in between, and treats a profile already removed by then as removed.
 func (Host) Remove(name string) error {
+	segment, err := segmentOf(name)
+	if err != nil {
+		return err
+	}
+	ref := config.ServiceName() + "/" + segment
+	if err := DeleteCredentials(ref); err != nil {
+		return fmt.Errorf("deleting the credentials of profile %q (%s): %w", name, ref, err)
+	}
 	return update(func(cfg *config.Config) error {
-		segment, err := cfg.ProfileSet().Remove(name, config.ProductName())
+		set := cfg.ProfileSet()
+		if _, ok := set[name]; !ok {
+			return nil // removed by another invocation meanwhile
+		}
+		now, err := set.Segment(name, config.ProductName())
 		if err != nil {
 			return err
 		}
-		ref := config.ServiceName() + "/" + segment
-		if err := DeleteCredentials(ref); err != nil {
-			return fmt.Errorf("deleting the credentials of profile %q (%s): %w", name, ref, err)
+		if now != segment {
+			return fmt.Errorf("profile %q changed while it was being removed (its credential segment is now %q, was %q); its config entry is kept: run the remove again",
+				name, now, segment)
 		}
-		return nil
+		_, err = set.Remove(name, config.ProductName())
+		return err
 	})
+}
+
+// segmentOf reads name's credential segment under the config lock, without
+// changing config.yml. An unknown name is profile.Unknown (exit 2).
+func segmentOf(name string) (string, error) {
+	unlock, err := config.LockConfig()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	cfg, err := config.LoadConfigForRuntime()
+	if err != nil {
+		return "", err
+	}
+	return cfg.ProfileSet().Segment(name, config.ProductName())
 }
 
 // update is config.UpdateConfig; profile usage errors pass through as they

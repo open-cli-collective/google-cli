@@ -59,10 +59,19 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		return err
 	}
 	clientPathChanged := clientPathBefore != cfg.OAuthClientPathForRef(s.ref)
+	// The migration's only config change is this client association. Every
+	// save below reloads config.yml under the write lock and re-applies just
+	// that change, so a `profiles add|rename` committed by a parallel
+	// invocation while the migration ran is never overwritten by cfg, the
+	// snapshot loaded before it.
+	apply := migratedClientChange(s.ref, "")
+	if clientPathChanged {
+		apply = migratedClientChange(s.ref, cfg.OAuthClientPathForRef(s.ref))
+	}
 
 	// Promote a legacy config.json to config.yml so §2.3's "read transparently
 	// once" actually holds even when there is no legacy token to migrate.
-	promotedConfig, err := promoteLegacyConfigJSON(cfg)
+	promotedConfig, err := promoteLegacyConfigJSON(apply)
 	if err != nil {
 		return err
 	}
@@ -73,7 +82,7 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		// the selected profile even when there is no legacy token. Persist that
 		// association, unless promotion already saved the same canonical config.
 		if clientPathChanged && !promotedConfig {
-			if err := config.SaveConfig(cfg); err != nil {
+			if err := config.UpdateConfig(apply); err != nil {
 				return fmt.Errorf("migration succeeded but writing config.yml failed: %w", err)
 			}
 		}
@@ -115,7 +124,7 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 			return fmt.Errorf("migration wrote the keyring but could not remove a legacy original (%s): %w", s.ref, err)
 		}
 	}
-	if err := config.SaveConfig(cfg); err != nil {
+	if err := config.UpdateConfig(apply); err != nil {
 		return fmt.Errorf("migration succeeded but writing config.yml failed: %w", err)
 	}
 	if removeLegacyClient != nil {
@@ -124,6 +133,30 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		}
 	}
 	return nil
+}
+
+// migratedClientChange returns the migration's config change, applied to a
+// config freshly loaded under the write lock (config.UpdateConfig): record
+// clientPath as ref's OAuth client unless that profile has one by now. An
+// empty clientPath changes nothing; the save still writes config.yml in
+// canonical form. No caller holds the config lock while the migration runs
+// (`init` runs EnsureMigrated before it takes the lock, and the lock is not
+// reentrant), so the migration takes it itself.
+func migratedClientChange(ref, clientPath string) func(*config.Config) error {
+	return func(c *config.Config) error {
+		if clientPath == "" {
+			return nil
+		}
+		state, _, err := c.ProfileOAuthForRef(ref)
+		if err != nil {
+			return err
+		}
+		if state.OAuthClientPath != "" {
+			return nil
+		}
+		state.OAuthClientPath = clientPath
+		return c.SetProfileOAuth(ref, state)
+	}
 }
 
 // migrationPlan is the pure result of resolving discovered candidates.
@@ -504,8 +537,10 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 // it acts only when config.yml is absent AND config.json is present, so once
 // config.yml exists the loader never reads config.json again and a second run
 // is a silent no-op. config.json is non-secret (refs/paths/ttl/scopes), so a
-// plain os.Remove is sufficient.
-func promoteLegacyConfigJSON(cfg *config.Config) (bool, error) {
+// plain os.Remove is sufficient. The write reloads under the config lock
+// (the loader reads config.json while config.yml is absent) and applies
+// only apply, the migration's own change.
+func promoteLegacyConfigJSON(apply func(*config.Config) error) (bool, error) {
 	ymlPath, err := config.GetConfigPath()
 	if err != nil {
 		return false, err
@@ -528,7 +563,7 @@ func promoteLegacyConfigJSON(cfg *config.Config) (bool, error) {
 		return false, serr
 	}
 
-	if err := config.SaveConfig(cfg); err != nil {
+	if err := config.UpdateConfig(apply); err != nil {
 		return false, fmt.Errorf("promote legacy config.json to config.yml: %w", err)
 	}
 	if err := os.Remove(jsonPath); err != nil && !os.IsNotExist(err) {

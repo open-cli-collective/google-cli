@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile"
 	"golang.org/x/oauth2"
 
 	"github.com/open-cli-collective/google-cli/internal/config"
@@ -503,5 +505,88 @@ func TestOpenMigrationRetriesAfterConfigSaveFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
 		t.Fatalf("legacy credentials.json should be removed after successful retry, stat err=%v", err)
+	}
+}
+
+// TestMigrationSaveKeepsAConcurrentConfigChange: the migration's config
+// saves reload config.yml under the write lock and apply only its own
+// change (the client association), so a profile added or renamed by a
+// parallel invocation after the migration loaded its snapshot is kept.
+// Covers the no-token save and the save after the token move.
+func TestMigrationSaveKeepsAConcurrentConfigChange(t *testing.T) {
+	for _, withToken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "client only", true: "client and token"}[withToken], func(t *testing.T) {
+			credtest.Setup(t)
+			dir := credtest.ConfigDir(t)
+			stale := &config.Config{Profiles: map[string]config.ProfileConfig{"default": {}}}
+			// A parallel `profiles add work` and a rename's
+			// credential_profile, committed after the snapshot was loaded.
+			if err := config.SaveConfig(&config.Config{Profiles: map[string]config.ProfileConfig{
+				"default": {},
+				"work":    {Record: profile.Record{CredentialProfile: "w"}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, config.CredentialsFile), []byte(validClientJSONFixture), config.TokenPerm); err != nil {
+				t.Fatal(err)
+			}
+			if withToken {
+				if err := os.WriteFile(filepath.Join(dir, "token.json"), []byte(tokenA), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := openWith(stale, testSel, false, true)
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			_ = st.Close()
+
+			loaded, err := config.LoadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w, ok := loaded.Profiles["work"]; !ok || w.CredentialProfile != "w" {
+				t.Fatalf("concurrent change lost: profiles = %+v", loaded.Profiles)
+			}
+			target, _ := config.DefaultOAuthClientPath()
+			if got := loaded.OAuthClientPathForRef(defaultRef); got != target {
+				t.Fatalf("default client = %q, want %q", got, target)
+			}
+		})
+	}
+}
+
+// TestMigrationSaveWaitsForTheConfigLock: the migration's save takes the
+// config lock, so it waits for another writer's load-modify-save to finish.
+func TestMigrationSaveWaitsForTheConfigLock(t *testing.T) {
+	credtest.Setup(t)
+	dir := credtest.ConfigDir(t)
+	if err := os.WriteFile(filepath.Join(dir, config.CredentialsFile), []byte(validClientJSONFixture), config.TokenPerm); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := config.LockConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		st, err := openWith(&config.Config{}, testSel, false, true)
+		if err == nil {
+			_ = st.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		unlock()
+		t.Fatalf("migration finished while the config lock was held (err=%v)", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatalf("migration after release: %v", err)
+	}
+	if cfg, _ := config.LoadConfig(); cfg.OAuthClientPathForRef(defaultRef) == "" {
+		t.Fatal("client association not saved")
 	}
 }
