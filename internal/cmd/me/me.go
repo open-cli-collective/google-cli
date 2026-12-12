@@ -17,7 +17,7 @@ import (
 	"github.com/open-cli-collective/google-cli/internal/keychain"
 )
 
-// errReauth is the well-known error returned when the user must re-run `gro init`.
+// errReauth is the well-known error returned when the user must re-run `init` for the profile.
 var errReauth = errors.New("re-authentication required")
 
 // NewCommand returns the `me` cobra command.
@@ -83,7 +83,7 @@ func run(ctx context.Context, out, errOut io.Writer, idOnly, extended bool) erro
 		// Insufficient-scope 403s mean the token is too narrow for the People
 		// API even if granted_scopes claims otherwise. Other 403s pass through.
 		if people.IsInsufficientScopeError(err) {
-			_, _ = fmt.Fprintln(errOut, "Insufficient OAuth scopes for People API.\nRun 'gro init' to re-authenticate with the updated scopes.")
+			_, _ = fmt.Fprintf(errOut, "Insufficient OAuth scopes for People API.\nRun '%s --profile <name> init' to re-authenticate with the updated scopes.\n", config.ProductName())
 			return errReauth
 		}
 		// Detect API-not-enabled separately to give a clearer hint.

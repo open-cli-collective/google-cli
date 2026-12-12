@@ -34,7 +34,7 @@ func TestKeychainMetadataGated(t *testing.T) {
 	account := profile + "/" + KeyOAuthToken
 	t.Logf("using synthetic Keychain ref %q account %q", ref, account)
 
-	st, err := openWith(&config.Config{CredentialRef: ref}, false, false)
+	st, err := openWith(&config.Config{}, Selection{Ref: ref}, false, false)
 	if err != nil {
 		t.Fatalf("openWith(%q): %v", ref, err)
 	}

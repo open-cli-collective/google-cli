@@ -55,21 +55,51 @@ Download the `gro` or `grw` archive for your operating system and architecture f
 
 ## Quick start
 
-```bash
-gro init
-gro me
-gro mail list
-gro calendar today
+Every command that touches an account takes `--profile <name>`. There is no default profile and no "current" profile. A profile is one Google account: its token, OAuth client JSON, granted scopes, and Drive metadata cache.
 
-grw init
-grw mail send <draft-id> --dry-run
-grw mail delete --query "older_than:1y" --dry-run
-grw calendar create --summary "Planning" --start 2026-10-01 --dry-run
-grw contacts create --given-name Test --email t@example.com --dry-run
-grw drive trash --query "name contains 'old'" --dry-run
+```bash
+gro profiles add work
+gro --profile work init --credentials-file client.json
+gro --profile work me
+gro --profile work mail list
+gro --profile work calendar today
+
+grw profiles add work
+grw --profile work init --credentials-file client.json
+grw --profile work mail send <draft-id> --dry-run
+grw --profile work mail delete --query "older_than:1y" --dry-run
+grw --profile work calendar create --summary "Planning" --start 2026-10-01 --dry-run
+grw --profile work contacts create --given-name Test --email t@example.com --dry-run
+grw --profile work drive trash --query "name contains 'old'" --dry-run
 ```
 
-Each `--profile` selects one complete account context: its token, OAuth client JSON, granted scopes, and Drive metadata cache. `init --profile work --credentials-file client.json` binds that client to `work`; an unconfigured profile never falls back to another profile's client or cache. The same desktop OAuth client may be reused by both tools for the same profile, but each tool still asks for consent and stores its token under its own identity. Google Workspace administrators should start with [`WORKSPACE_ADMINS.md`](WORKSPACE_ADMINS.md).
+The same desktop OAuth client may be reused by both tools for the same profile name, but each tool still asks for consent and stores its token under its own identity. An unconfigured profile never falls back to another profile's client or cache. Google Workspace administrators should start with [`WORKSPACE_ADMINS.md`](WORKSPACE_ADMINS.md).
+
+## Profiles
+
+| Command | Needs `--profile` | What it does |
+| --- | --- | --- |
+| `profiles list [--json]` | no | Names the configured profiles (`profile-list/v1` with `--json`). Reads `config.yml` only, never the keyring. |
+| `profiles add <name>` | no | Adds a signed-out profile. Sign it in with `--profile <name> init`. |
+| `profiles rename <from> <to>` | no | Renames a profile in `config.yml`. Its token keeps its keyring name; the entry records `credential_profile`, so macOS asks for no new grant. |
+| `profiles remove <name> [--force]` | no | Deletes the profile's token, then its entry. Asks first; `--force` skips the question. |
+| `--help`, `--version`, `help`, `completion` | no | |
+| everything else, including `init`, `set-credential`, `config`, `me` and `refresh` | yes | |
+
+Exit codes:
+
+| Exit | When |
+| --- | --- |
+| 2 | `--profile` is missing (the error lists the configured profiles), names a profile that is not configured, or is not a valid name; `GOOGLE_READONLY_CREDENTIAL_REF` / `GOOGLE_READWRITE_CREDENTIAL_REF` is set without `--profile`; `profiles add` / `profiles rename` onto an existing profile name, or onto a credential segment another profile still holds; `profiles remove` without `--force` and without a terminal to ask on. |
+| 1 | Any other failure, or a declined `profiles remove`. |
+
+The retired selectors pick nothing. The top-level `credential_ref` in `config.yml` is ignored and dropped on the next save. `GOOGLE_READONLY_CREDENTIAL_REF` and `GOOGLE_READWRITE_CREDENTIAL_REF` are refused by name and their values are never read. `profiles use` is removed.
+
+A profile named `default` is an ordinary profile: name it with `--profile default` like any other. To give it the name of the account it holds, run `gro profiles rename default <name>`; its token stays under its keyring name.
+
+The token is stored under `<service>/<credential segment>` (`google-readonly/work`, `google-readwrite/work`). The segment is the profile's name unless the profile was renamed after it signed in. `credential_profile` is forward-only: a release from before 3.0 reads a renamed profile under its new name and finds no token, so before downgrading, rename the profile back to its segment. `profiles rename` prints this when it records `credential_profile`.
+
+A token stored before profiles existed (token.json, or the old login Keychain item) migrates only into the profile `default`. If another profile finds no token while such a token is still on disk, the error says so: run `gro profiles add default` if needed, `gro --profile default config test`, then `gro profiles rename default <name>`.
 
 ## Documentation
 

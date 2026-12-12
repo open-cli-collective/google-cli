@@ -1,14 +1,16 @@
 // Package rootutil holds the root-command scaffolding shared by every CLI built
 // on this library: the standard global flags (--verbose, --no-color,
-// --backend, --profile), the PersistentPreRunE wiring that records the
-// backend/profile selection for the next keychain.Open call, and the
+// --backend, --profile), the PersistentPreRunE wiring that guards --profile
+// and records the backend/profile selection for the next keychain.Open call, and the
 // migration-notice flush that must wrap execution. Each CLI's root package
 // supplies its own Use/Short/Long and command set and calls these helpers, so
-// the plumbing lives in exactly one place.
+// the plumbing lives in exactly one place. --profile is required on every
+// command that touches an account; there is no default profile.
 package rootutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -17,42 +19,94 @@ import (
 	"github.com/spf13/cobra"
 
 	cccredstore "github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 
+	profilescmd "github.com/open-cli-collective/google-cli/internal/cmd/profiles"
 	"github.com/open-cli-collective/google-cli/internal/config"
 	"github.com/open-cli-collective/google-cli/internal/keychain"
 	"github.com/open-cli-collective/google-cli/internal/log"
 	"github.com/open-cli-collective/google-cli/internal/migrationsink"
 )
 
-// ProfileFlagName is the global per-invocation credential-profile selector.
-const ProfileFlagName = "profile"
-
 // AddGlobalFlags registers the standard persistent flags on cmd, binding
-// verbose and noColor to the given pointers. The --profile help shows the env var
-// by its <SERVICE>_ pattern rather than the resolved name because flags are
-// registered at package-init time, before config.Register runs.
+// verbose and noColor to the given pointers. --profile is not among them:
+// AttachProfiles (profilecmd.Attach) registers it with the `profiles`
+// command.
 func AddGlobalFlags(cmd *cobra.Command, verbose, noColor *bool) {
 	cmd.PersistentFlags().BoolVarP(verbose, "verbose", "v", false, "Enable verbose output for debugging")
 	cmd.PersistentFlags().BoolVar(noColor, "no-color", false, "Disable colored output")
 	cmd.PersistentFlags().String(cccredstore.BackendFlagName, "", cccredstore.BackendFlagUsage())
-	cmd.PersistentFlags().String(ProfileFlagName, "", fmt.Sprintf(
-		"Select profile <name> for this invocation, so concurrent commands "+
-			"can target different accounts without racing on config.yml "+
-			"(precedence: --%s flag > <SERVICE>_CREDENTIAL_REF env > config credential_ref)",
-		ProfileFlagName))
 }
 
-// ApplyGlobalFlags runs the shared PersistentPreRunE logic: verbosity, color,
-// and backend/profile wiring. Each root calls it from its own PersistentPreRunE.
+// AttachProfiles registers the persistent --profile flag (cli-common's
+// profile.FlagUsage help text) and the `profiles list|add|rename|remove`
+// command (cli-common profilecmd) on root.
+func AttachProfiles(root *cobra.Command, bin string) *cobra.Command {
+	return profilecmd.Attach(root, bin, profilescmd.Host{})
+}
+
+// ApplyGlobalFlags runs the shared PersistentPreRunE logic. First the
+// --profile guard: a command that touches an account fails here (exit 2)
+// without --profile, with an unknown profile, or with the retired
+// <SERVICE>_CREDENTIAL_REF set, before any keyring or network work. Then
+// verbosity, color and backend wiring, and the selected profile is recorded
+// for every later keychain.Open. Each root calls it from its own
+// PersistentPreRunE.
 func ApplyGlobalFlags(cmd *cobra.Command, verbose, noColor bool) error {
+	if err := SelectProfile(cmd); err != nil {
+		return err
+	}
 	log.Verbose = verbose
 	if noColor {
 		lipgloss.DefaultRenderer().SetColorProfile(termenv.Ascii)
 	}
-	if err := WireBackendSelection(cmd); err != nil {
+	return WireBackendSelection(cmd)
+}
+
+// SelectProfile is the --profile guard (profilecmd.Check) plus recording the
+// accepted profile, as <service>/<credential segment>, for the next
+// keychain.Open* call. An exempt command (help, version, completion,
+// profiles, or one marked profilecmd.NoProfile) selects nothing. Exported
+// because cobra does NOT chain PersistentPreRunE, so a subcommand that
+// defines its own must call it explicitly.
+func SelectProfile(cmd *cobra.Command) error {
+	keychain.ClearSelection()
+	bin := config.ProductName()
+	name, err := profilecmd.Check(cmd, profilecmd.Options{
+		Bin:        bin,
+		Configured: config.ConfiguredProfileNames,
+		RetiredEnv: []string{keychain.CredentialRefEnvVar()},
+	})
+	if err != nil {
+		// The error says what to pass; the command's usage dump would bury
+		// it, and ExecuteContext prints the error once.
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
 		return err
 	}
-	return WireCredentialRefSelection(cmd)
+	if name == "" {
+		return nil
+	}
+	cfg, err := config.LoadConfigForRuntime()
+	if err != nil {
+		return err
+	}
+	segment, err := cfg.ProfileSet().Segment(name, bin)
+	if err != nil {
+		return err
+	}
+	return keychain.Select(name, segment)
+}
+
+// ExitCode maps an error from the command tree to the process exit status:
+// the error's own ExitCode when it has one (2 for a missing, unknown or
+// refused --profile), else 1.
+func ExitCode(err error) int {
+	var coded interface{ ExitCode() int }
+	if errors.As(err, &coded) {
+		return coded.ExitCode()
+	}
+	return 1
 }
 
 // WireBackendSelection validates the user-supplied --backend flag and records
@@ -73,32 +127,6 @@ func WireBackendSelection(cmd *cobra.Command) error {
 		return fmt.Errorf("--%s: %w", cccredstore.BackendFlagName, err)
 	}
 	keychain.SetBackendFlagOverride(value, changed)
-	return nil
-}
-
-// WireCredentialRefSelection qualifies the user-supplied --profile name with
-// the registered service and records it for the next keychain.Open* call. The
-// credstore formatter validates the bare name before any keyring work. The
-// resolved precedence (--profile flag > <SERVICE>_CREDENTIAL_REF env > config
-// credential_ref) is applied at keychain.open.
-func WireCredentialRefSelection(cmd *cobra.Command) error {
-	f := cmd.Flag(ProfileFlagName)
-	if f == nil {
-		return nil
-	}
-	value := f.Value.String()
-	changed := f.Changed
-	if changed {
-		service, _, err := cccredstore.ParseRef(config.DefaultCredentialRef)
-		if err != nil {
-			return fmt.Errorf("invalid default credential ref: %w", err)
-		}
-		value, err = cccredstore.FormatRef(service, value)
-		if err != nil {
-			return fmt.Errorf("--%s: %w", ProfileFlagName, err)
-		}
-	}
-	keychain.SetCredentialRefOverride(value, changed)
 	return nil
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/cli-common/credstore"
+	"github.com/open-cli-collective/cli-common/profile/profilecmd"
 
 	"github.com/open-cli-collective/google-cli/internal/migrationsink"
 	"github.com/open-cli-collective/google-cli/internal/rootutil"
@@ -151,10 +152,10 @@ func TestPersistentPreRunE_NoColorTrueFlipsToAscii(t *testing.T) {
 func TestNoColorFlagThroughCobra(t *testing.T) {
 	withRenderer(t, termenv.ANSI)
 
-	probe := &cobra.Command{
+	probe := profilecmd.NoProfile(&cobra.Command{
 		Use:  "probe-no-color-flag-wiring",
 		RunE: func(_ *cobra.Command, _ []string) error { return nil },
-	}
+	})
 	rootCmd.AddCommand(probe)
 	t.Cleanup(func() {
 		rootCmd.RemoveCommand(probe)

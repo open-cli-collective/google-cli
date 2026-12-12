@@ -26,10 +26,9 @@ func TestOpenWith_ConfigOnlyMemoryBackend(t *testing.T) {
 	t.Setenv("GOOGLE_READONLY_KEYRING_BACKEND", "")
 
 	cfg := &config.Config{
-		CredentialRef: config.DefaultCredentialRef,
-		Keyring:       config.KeyringConfig{Backend: string(credstore.BackendMemory)},
+		Keyring: config.KeyringConfig{Backend: string(credstore.BackendMemory)},
 	}
-	st, err := openWith(cfg, false, false)
+	st, err := openWith(cfg, testSel, false, false)
 	if err != nil {
 		t.Fatalf("openWith: %v", err)
 	}
@@ -56,7 +55,6 @@ func TestOpenWith_FlagOverridesConfig(t *testing.T) {
 	SetBackendFlagOverride(string(credstore.BackendMemory), true)
 
 	cfg := &config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		// Config-side intentionally different from the flag to prove the
 		// flag wins. Memory is the only safe backend without passphrase
 		// material; pick a config value that would NOT succeed in this
@@ -65,7 +63,7 @@ func TestOpenWith_FlagOverridesConfig(t *testing.T) {
 		// rather than a silent success.
 		Keyring: config.KeyringConfig{Backend: string(credstore.BackendFile)},
 	}
-	st, err := openWith(cfg, false, false)
+	st, err := openWith(cfg, testSel, false, false)
 	if err != nil {
 		t.Fatalf("openWith: %v", err)
 	}

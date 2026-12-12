@@ -327,8 +327,8 @@ func TestNewCommandSilencesCobraErrorOnReauth(t *testing.T) {
 		t.Errorf("expected SilenceErrors to suppress cobra's error prefix, but stderr was:\n%s", errOut.String())
 	}
 	// We should still see the actionable guidance.
-	if !strings.Contains(errOut.String(), "gro init") {
-		t.Errorf("expected actionable 'gro init' guidance, got:\n%s", errOut.String())
+	if !strings.Contains(errOut.String(), "--profile <name> init") {
+		t.Errorf("expected actionable '--profile <name> init' guidance, got:\n%s", errOut.String())
 	}
 }
 
@@ -374,11 +374,15 @@ func withConfigDir(t *testing.T) string {
 func TestRunStaleRecordedScopesTriggersReauthMessage(t *testing.T) {
 	// Not Parallel: mutates env + ClientFactory.
 	withConfigDir(t)
-	// Write a config.json with a deliberately incomplete scopes list — only
-	// gmail.modify, missing People/Drive/etc. CheckScopesMigration should fire.
-	cfg := &config.Config{
-		GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"},
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(keychain.ClearSelection)
+	// Write a config with a deliberately incomplete scopes list — only
+	// gmail.modify, missing People/Drive/etc. CheckScopesMigration should fire.
+	cfg := &config.Config{Profiles: map[string]config.ProfileConfig{
+		"default": {GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"}},
+	}}
 	if err := config.SaveConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -393,17 +397,16 @@ func TestRunStaleRecordedScopesTriggersReauthMessage(t *testing.T) {
 	if !errors.Is(err, errReauth) {
 		t.Fatalf("expected errReauth, got %v", err)
 	}
-	if !strings.Contains(errOut.String(), "gro init") {
-		t.Errorf("expected 'gro init' guidance in stderr, got %q", errOut.String())
+	if !strings.Contains(errOut.String(), "--profile <name> init") {
+		t.Errorf("expected '--profile <name> init' guidance in stderr, got %q", errOut.String())
 	}
 }
 
 func TestRunProfileUsesSelectedScopeRecordBeforeClientCreation(t *testing.T) {
 	// Not Parallel: mutates env + ClientFactory + the --profile selection seam.
 	withConfigDir(t)
-	t.Cleanup(func() { keychain.SetCredentialRefOverride("", false) })
+	t.Cleanup(func() { keychain.ClearSelection() })
 	if err := config.SaveConfig(&config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {GrantedScopes: config.Scopes()},
 			"work":    {GrantedScopes: []string{"work-only-scope"}},
@@ -411,7 +414,7 @@ func TestRunProfileUsesSelectedScopeRecordBeforeClientCreation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	keychain.SetCredentialRefOverride("google-readonly/work", true)
+	_ = keychain.Select("work", "work")
 	origClientFactory := ClientFactory
 	ClientFactory = func(context.Context) (PeopleClient, error) {
 		t.Fatal("People client must not be created when the selected profile scopes are stale")
@@ -424,7 +427,7 @@ func TestRunProfileUsesSelectedScopeRecordBeforeClientCreation(t *testing.T) {
 	if !errors.Is(err, errReauth) {
 		t.Fatalf("expected errReauth for stale work scopes, got %v", err)
 	}
-	if !strings.Contains(errOut.String(), "gro init") {
+	if !strings.Contains(errOut.String(), "--profile <name> init") {
 		t.Fatalf("expected re-auth guidance, got %q", errOut.String())
 	}
 }
@@ -432,11 +435,10 @@ func TestRunProfileUsesSelectedScopeRecordBeforeClientCreation(t *testing.T) {
 func TestRunProfileExtendedRendersSelectedScopes(t *testing.T) {
 	// Not Parallel: mutates env + ClientFactory + the --profile selection seam.
 	withConfigDir(t)
-	t.Cleanup(func() { keychain.SetCredentialRefOverride("", false) })
+	t.Cleanup(func() { keychain.ClearSelection() })
 	defaultScopes := append(config.Scopes(), "default-only-scope")
 	workScopes := append(config.Scopes(), "work-only-scope")
 	if err := config.SaveConfig(&config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {GrantedScopes: defaultScopes},
 			"work":    {GrantedScopes: workScopes},
@@ -444,7 +446,7 @@ func TestRunProfileExtendedRendersSelectedScopes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	keychain.SetCredentialRefOverride("google-readonly/work", true)
+	_ = keychain.Select("work", "work")
 	withMockClient(t, &mockPeopleClient{
 		GetMeFunc: func(_ context.Context) (*people.Profile, error) {
 			return &people.Profile{ResourceName: "people/c1", DisplayName: "Ada", PrimaryEmail: "ada@example.com"}, nil

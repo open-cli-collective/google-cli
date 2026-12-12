@@ -59,10 +59,19 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		return err
 	}
 	clientPathChanged := clientPathBefore != cfg.OAuthClientPathForRef(s.ref)
+	// The migration's only config change is this client association. Every
+	// save below reloads config.yml under the write lock and re-applies just
+	// that change, so a `profiles add|rename` committed by a parallel
+	// invocation while the migration ran is never overwritten by cfg, the
+	// snapshot loaded before it.
+	apply := migratedClientChange(s.ref, "")
+	if clientPathChanged {
+		apply = migratedClientChange(s.ref, cfg.OAuthClientPathForRef(s.ref))
+	}
 
 	// Promote a legacy config.json to config.yml so §2.3's "read transparently
 	// once" actually holds even when there is no legacy token to migrate.
-	promotedConfig, err := promoteLegacyConfigJSON(cfg)
+	promotedConfig, err := promoteLegacyConfigJSON(apply)
 	if err != nil {
 		return err
 	}
@@ -73,7 +82,7 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		// the selected profile even when there is no legacy token. Persist that
 		// association, unless promotion already saved the same canonical config.
 		if clientPathChanged && !promotedConfig {
-			if err := config.SaveConfig(cfg); err != nil {
+			if err := config.UpdateConfig(apply); err != nil {
 				return fmt.Errorf("migration succeeded but writing config.yml failed: %w", err)
 			}
 		}
@@ -115,7 +124,7 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 			return fmt.Errorf("migration wrote the keyring but could not remove a legacy original (%s): %w", s.ref, err)
 		}
 	}
-	if err := config.SaveConfig(cfg); err != nil {
+	if err := config.UpdateConfig(apply); err != nil {
 		return fmt.Errorf("migration succeeded but writing config.yml failed: %w", err)
 	}
 	if removeLegacyClient != nil {
@@ -124,6 +133,30 @@ func migrateLegacyOverwrite(s *Store, cfg *config.Config, overwrite bool) error 
 		}
 	}
 	return nil
+}
+
+// migratedClientChange returns the migration's config change, applied to a
+// config freshly loaded under the write lock (config.UpdateConfig): record
+// clientPath as ref's OAuth client unless that profile has one by now. An
+// empty clientPath changes nothing; the save still writes config.yml in
+// canonical form. No caller holds the config lock while the migration runs
+// (`init` runs EnsureMigrated before it takes the lock, and the lock is not
+// reentrant), so the migration takes it itself.
+func migratedClientChange(ref, clientPath string) func(*config.Config) error {
+	return func(c *config.Config) error {
+		if clientPath == "" {
+			return nil
+		}
+		state, _, err := c.ProfileOAuthForRef(ref)
+		if err != nil {
+			return err
+		}
+		if state.OAuthClientPath != "" {
+			return nil
+		}
+		state.OAuthClientPath = clientPath
+		return c.SetProfileOAuth(ref, state)
+	}
 }
 
 // migrationPlan is the pure result of resolving discovered candidates.
@@ -403,8 +436,8 @@ func migrateOAuthClientJSON(cfg *config.Config, refs ...string) error {
 // credentials.json lets the next process retry and re-associate the selected
 // profile instead of leaving only an unreferenced client file behind.
 func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() error, error) {
-	ref := cfg.CredentialRef
-	if len(refs) > 0 && refs[0] != "" {
+	ref := ""
+	if len(refs) > 0 {
 		ref = refs[0]
 	}
 	if _, err := config.ProfileNameForRef(ref); err != nil {
@@ -423,7 +456,7 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 	if target == "" {
 		// Direct unit callers may still construct a legacy Config by hand; keep
 		// that seam working while loaded config always has legacy state attached
-		// to the active profile by config.LoadConfig.
+		// to the profile it belonged to by config.LoadConfig.
 		target = config.ExpandPath(cfg.OAuthClientPath)
 	}
 	if target == "" {
@@ -492,7 +525,10 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 		}
 	}
 
-	cfg.OAuthClientPath = target // compatibility for direct callers; SaveConfig canonicalizes it
+	// The path is recorded on the selected profile only (SetProfileOAuth
+	// above). Setting the legacy top-level field too would let SaveConfig
+	// attribute it to whichever profile the retired credential_ref named.
+	cfg.OAuthClientPath = ""
 	return removeLegacy, nil
 }
 
@@ -501,8 +537,10 @@ func migrateOAuthClientJSONDeferred(cfg *config.Config, refs ...string) (func() 
 // it acts only when config.yml is absent AND config.json is present, so once
 // config.yml exists the loader never reads config.json again and a second run
 // is a silent no-op. config.json is non-secret (refs/paths/ttl/scopes), so a
-// plain os.Remove is sufficient.
-func promoteLegacyConfigJSON(cfg *config.Config) (bool, error) {
+// plain os.Remove is sufficient. The write reloads under the config lock
+// (the loader reads config.json while config.yml is absent) and applies
+// only apply, the migration's own change.
+func promoteLegacyConfigJSON(apply func(*config.Config) error) (bool, error) {
 	ymlPath, err := config.GetConfigPath()
 	if err != nil {
 		return false, err
@@ -525,7 +563,7 @@ func promoteLegacyConfigJSON(cfg *config.Config) (bool, error) {
 		return false, serr
 	}
 
-	if err := config.SaveConfig(cfg); err != nil {
+	if err := config.UpdateConfig(apply); err != nil {
 		return false, fmt.Errorf("promote legacy config.json to config.yml: %w", err)
 	}
 	if err := os.Remove(jsonPath); err != nil && !os.IsNotExist(err) {
@@ -560,4 +598,41 @@ func targetStateStr(exists bool, data []byte) string {
 		return "absent"
 	}
 	return "sha256:" + fingerprint(data)
+}
+
+// LegacyTokenHint explains a missing token on a profile other than
+// `default` when a pre-credstore token (token.json, or the old login
+// Keychain item) is still waiting to be migrated: that token only ever
+// migrates into the `default` segment (see LegacySegment), so the person
+// is told where it goes instead of seeing only "no token". It reads no
+// secret: files are only stat-ed and the Keychain lookup reads attributes,
+// never the password. "" when there is nothing to say.
+func LegacyTokenHint(ref string) string {
+	if legacyTarget(ref) || !legacyTokenPresent() {
+		return ""
+	}
+	prod := config.ProductName()
+	return fmt.Sprintf("a token from before profiles is still waiting to be migrated; it migrates only into the profile `default`: "+
+		"run '%s profiles add default' (if needed) and '%s --profile default config test', then '%s profiles rename default <name>' to name it",
+		prod, prod, prod)
+}
+
+// legacyTokenPresent reports whether a legacy token source exists, without
+// reading its value.
+func legacyTokenPresent() bool {
+	paths := []func() (string, error){config.GetTokenPath, config.OldHandRolledTokenPath}
+	for _, p := range paths {
+		if path, err := p(); err == nil {
+			if info, serr := os.Stat(path); serr == nil && info.Size() > 0 {
+				return true
+			}
+		}
+	}
+	if runtime.GOOS == "darwin" && os.Getenv(legacyKeychainScanDisabledEnv) == "" {
+		// No -w: prints the item's attributes, not its password.
+		err := exec.Command("security", "find-generic-password", //nolint:gosec // G204: args are package consts passed as argv, no shell
+			"-s", legacyKeychainService(), "-a", KeyOAuthToken).Run()
+		return err == nil
+	}
+	return false
 }

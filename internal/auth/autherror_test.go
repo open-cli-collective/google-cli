@@ -10,8 +10,6 @@ import (
 
 	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
-
-	"github.com/open-cli-collective/google-cli/internal/config"
 )
 
 // TestIsAuthError pins the auth-vs-transient classification. Moved from
@@ -78,7 +76,7 @@ func TestAttributedTokenSource_NamesRefOnAuthError(t *testing.T) {
 		ErrorCode:        "invalid_grant",
 		ErrorDescription: "Token has been expired or revoked.",
 	}}
-	ats := &attributedTokenSource{base: base, ref: "google-readonly/default", source: config.RefSourceConfig}
+	ats := &attributedTokenSource{base: base, ref: "google-readonly/default", name: "default"}
 
 	_, err := ats.Token()
 	if err == nil {
@@ -87,7 +85,8 @@ func TestAttributedTokenSource_NamesRefOnAuthError(t *testing.T) {
 	msg := err.Error()
 	for _, want := range []string{
 		"credential google-readonly/default",
-		"config.yml credential_ref",
+		"profile default",
+		"--profile default init",
 		"invalid_grant",
 		"profiles list",
 		"init",
@@ -110,7 +109,7 @@ func TestAttributedTokenSource_NamesRefOnAuthError(t *testing.T) {
 // outage as a stale profile).
 func TestAttributedTokenSource_PassesThroughNonAuthErrors(t *testing.T) {
 	netErr := errors.New("dial tcp: connection refused")
-	ats := &attributedTokenSource{base: staticErrSource{err: netErr}, ref: "google-readonly/default", source: config.RefSourceConfig}
+	ats := &attributedTokenSource{base: staticErrSource{err: netErr}, ref: "google-readonly/default", name: "default"}
 
 	_, err := ats.Token()
 	if !errors.Is(err, netErr) {
@@ -125,7 +124,7 @@ func TestAttributedTokenSource_PassesThroughNonAuthErrors(t *testing.T) {
 // untouched.
 func TestAttributedTokenSource_PassesThroughSuccess(t *testing.T) {
 	want := &oauth2.Token{AccessToken: "at"}
-	ats := &attributedTokenSource{base: oauth2.StaticTokenSource(want), ref: "google-readonly/default", source: config.RefSourceDefault}
+	ats := &attributedTokenSource{base: oauth2.StaticTokenSource(want), ref: "google-readonly/default", name: "default"}
 	got, err := ats.Token()
 	if err != nil || got.AccessToken != want.AccessToken {
 		t.Fatalf("Token() = (%v, %v), want (%v, nil)", got, err, want)

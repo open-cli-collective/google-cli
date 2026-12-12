@@ -161,7 +161,7 @@ func detectRelocation(newDir string) (SharedRelocation, error) {
 		return SharedRelocation{Kind: relocBothEqual, OldPath: oldDir, NewPath: newDir}, nil
 	}
 	return SharedRelocation{Kind: relocBothDivergent, OldPath: oldDir, NewPath: newDir},
-		fmt.Errorf("%w: old %s and new %s have different settings; reconcile (or delete one) before running gro init",
+		fmt.Errorf("%w: old %s and new %s have different settings; reconcile (or delete one) before running init",
 			ErrRelocationConflict, oldPath, newPath)
 }
 
@@ -188,17 +188,15 @@ func loadConfigFromFile(path string) (Config, error) {
 }
 
 // configsMaterialEqual compares the user-meaningful subset of two Configs.
-// CredentialRef / GrantedScopes / Keyring.Backend are real user settings and
-// any difference is a divergence. OAuthClientPath is canonicalized through
+// Profiles (with their granted scopes) and Keyring.Backend are real user
+// settings and any difference is a divergence; the retired credential_ref
+// selects nothing and matters only through the legacy state it attributes. OAuthClientPath is canonicalized through
 // oauthClientPathEquiv so that two configs whose paths happen to be each
 // dir's default (`<configdir>/oauth_client.json`) are treated as equal —
 // that's a location artifact, not a user choice — while an explicit
 // non-default path that differs between the two sides is a real divergence
 // and must fail loud (an org override the user set deliberately).
 func configsMaterialEqual(a, b Config, oldDir, newDir string) bool {
-	if a.CredentialRef != b.CredentialRef {
-		return false
-	}
 	// reflect.DeepEqual on the whole Keyring sub-struct: a new field added
 	// to KeyringConfig (e.g. a passphrase env-var name) must not silently
 	// classify as "same" just because the old code path only knew about
@@ -235,10 +233,10 @@ func profileConfigsMaterialEqual(a, b Config, oldDir, newDir string) bool {
 }
 
 func legacyProfileConflict(c Config) bool {
-	if c.CredentialRef == "" {
+	if c.OAuthClientPath == "" && c.GrantedScopes == nil {
 		return false
 	}
-	profile, err := ProfileNameForRef(c.CredentialRef)
+	profile, err := c.legacyOwner()
 	if err != nil {
 		return true
 	}
@@ -256,14 +254,11 @@ func legacyProfileConflict(c Config) bool {
 
 func canonicalProfiles(c Config) map[string]ProfileConfig {
 	out := cloneProfiles(c.Profiles)
-	if c.CredentialRef == "" {
-		return out
-	}
-	profile, err := ProfileNameForRef(c.CredentialRef)
-	if err != nil {
-		return out
-	}
 	if c.OAuthClientPath == "" && c.GrantedScopes == nil {
+		return out
+	}
+	profile, err := c.legacyOwner()
+	if err != nil {
 		return out
 	}
 	if out == nil {
@@ -447,7 +442,7 @@ func firstExistingConfig(dir string) (string, bool) {
 // BUT only when a canonical config was actually read. If LoadConfig couldn't
 // populate cfg (e.g. malformed YAML/JSON on the canonical side), the runtime
 // must hard-fail instead of warning-and-defaulting, otherwise it would
-// silently swap CredentialRef etc. back to defaults and mask the corrupt
+// silently swap the profiles etc. back to defaults and mask the corrupt
 // file. Init uses strict LoadConfig (fail-loud) at its relocation gate.
 func LoadConfigForRuntime() (*Config, error) {
 	cfg, err := LoadConfig()
@@ -462,6 +457,6 @@ var reloConflictOnce sync.Once
 
 func warnReloConflictOnce(err error) {
 	reloConflictOnce.Do(func() {
-		fmt.Fprintf(os.Stderr, "warning: %v; using the new config. Run `gro init` to reconcile.\n", err)
+		fmt.Fprintf(os.Stderr, "warning: %v; using the new config. Run `init --profile <name>` to reconcile.\n", err)
 	})
 }

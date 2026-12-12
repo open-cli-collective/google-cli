@@ -16,13 +16,15 @@ binaries:
       seed_config:
         path: google-readonly/config.yml
         content: |
-          credential_ref: google-readonly/default
-      command: [config, show, -j]
+          profiles:
+            probe: {}
+      command: [--profile, probe, config, show, -j]
       output: json
       assertions:
         .backend: keychain
         .backend_source: auto
-        .credential_ref: google-readonly/default
+        .profile: probe
+        .credential_ref: google-readonly/probe
   - name: grw
     archives: {name_template: "grw_v{{ .Version }}_{{ .Os }}_{{ .Arch }}"}
     packages:
@@ -35,10 +37,12 @@ binaries:
       seed_config:
         path: google-readwrite/config.yml
         content: |
-          credential_ref: google-readwrite/default
-      command: [config, show, -j]
+          profiles:
+            probe: {}
+      command: [--profile, probe, config, show, -j]
       output: json
       assertions:
         .backend: keychain
         .backend_source: auto
-        .credential_ref: google-readwrite/default
+        .profile: probe
+        .credential_ref: google-readwrite/probe

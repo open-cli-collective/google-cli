@@ -254,6 +254,9 @@ func baseDeps(t *testing.T, fs *fakeFS) initDeps {
 		LoadConfig:    func() (*config.Config, error) { return cfgPtr, nil },
 		SaveConfig:    func(c *config.Config) error { *cfgPtr = *c; return nil },
 		GetConfigPath: func() (string, error) { return configPath, nil },
+		// init always runs as the profile --profile named; these tests name
+		// the profile `default` explicitly.
+		DescribeTarget: func() (string, string, string) { return "default", "google-readonly/default", "" },
 	}
 }
 
@@ -298,7 +301,6 @@ func TestEnsureCredentialsProfileFileBindsOnlySelectedProfile(t *testing.T) {
 	activePath := filepath.Join(t.TempDir(), "default.json")
 	profilePath := filepath.Join(t.TempDir(), "oauth_clients", "work.json")
 	cfgPtr := &config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {OAuthClientPath: activePath},
 		},
@@ -325,7 +327,7 @@ func TestEnsureCredentialsProfileFileBindsOnlySelectedProfile(t *testing.T) {
 	if got := cfgPtr.OAuthClientPathForRef(ref); got != profilePath {
 		t.Fatalf("selected profile client = %q, want %q", got, profilePath)
 	}
-	if got := cfgPtr.OAuthClientPathForRef(config.DefaultCredentialRef); got != activePath {
+	if got := cfgPtr.OAuthClientPathForRef("google-readonly/default"); got != activePath {
 		t.Fatalf("active profile client = %q, want %q", got, activePath)
 	}
 	if len(cfgPtr.Profiles) != 2 {
@@ -342,7 +344,6 @@ func TestEnsureCredentialsHealsExistingSelectedProfileClient(t *testing.T) {
 	profilePath := filepath.Join(t.TempDir(), "oauth_clients", "work.json")
 	fs.files[profilePath] = []byte(validOAuthJSON)
 	cfgPtr := &config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {OAuthClientPath: activePath},
 		},
@@ -372,7 +373,7 @@ func TestEnsureCredentialsHealsExistingSelectedProfileClient(t *testing.T) {
 	if got := cfgPtr.OAuthClientPathForRef(ref); got != profilePath {
 		t.Fatalf("selected profile client = %q, want %q", got, profilePath)
 	}
-	if got := cfgPtr.OAuthClientPathForRef(config.DefaultCredentialRef); got != activePath {
+	if got := cfgPtr.OAuthClientPathForRef("google-readonly/default"); got != activePath {
 		t.Fatalf("active profile client = %q, want %q", got, activePath)
 	}
 	resolved, err := oauthConfigForRef(d, ref)
@@ -649,7 +650,6 @@ func TestRunWithWorkProfileFreshOAuthKeepsDefaultState(t *testing.T) {
 	workPath := filepath.Join(t.TempDir(), "oauth_clients", "work.json")
 	defaultScopes := []string{"default-only-scope"}
 	cfgPtr := &config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {
 				OAuthClientPath: defaultPath,
@@ -662,8 +662,8 @@ func TestRunWithWorkProfileFreshOAuthKeepsDefaultState(t *testing.T) {
 		cfgPtr = cfg
 		return nil
 	}
-	d.DescribeTarget = func() (string, config.RefSource, string) {
-		return workRef, config.RefSourceFlag, ""
+	d.DescribeTarget = func() (string, string, string) {
+		return "work", workRef, ""
 	}
 	d.GetCredentialsPathForRef = func(ref string) (string, error) {
 		if ref != workRef {
@@ -701,10 +701,10 @@ func TestRunWithWorkProfileFreshOAuthKeepsDefaultState(t *testing.T) {
 	if got, err := fs.ReadFile(workPath); err != nil || string(got) != validOAuthJSON {
 		t.Fatalf("work client = %q, err=%v; want imported client JSON", got, err)
 	}
-	if got := cfgPtr.OAuthClientPathForRef(config.DefaultCredentialRef); got != defaultPath {
+	if got := cfgPtr.OAuthClientPathForRef("google-readonly/default"); got != defaultPath {
 		t.Fatalf("default client = %q, want unchanged %q", got, defaultPath)
 	}
-	if got := cfgPtr.GrantedScopesForRef(config.DefaultCredentialRef); !reflect.DeepEqual(got, defaultScopes) {
+	if got := cfgPtr.GrantedScopesForRef("google-readonly/default"); !reflect.DeepEqual(got, defaultScopes) {
 		t.Fatalf("default scopes = %v, want unchanged %v", got, defaultScopes)
 	}
 	if got := cfgPtr.OAuthClientPathForRef(workRef); got != workPath {
@@ -909,9 +909,9 @@ func TestRunWithRecordedStaleScopesReauths(t *testing.T) {
 	d.HasStoredToken = func() bool { return true }
 	// Recorded scopes are deliberately incomplete — only gmail.modify.
 	d.LoadConfig = func() (*config.Config, error) {
-		return &config.Config{
-			GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"},
-		}, nil
+		return &config.Config{Profiles: map[string]config.ProfileConfig{
+			"default": {GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"}},
+		}}, nil
 	}
 	// Track call order: the recorded-stale-scope branch must call DeleteToken
 	// BEFORE any GmailVerify / PeopleGetMe (which only happen in the post-
@@ -1014,9 +1014,9 @@ func TestRunWithExistingTokenNoVerifyStillCatchesStaleScopes(t *testing.T) {
 
 	d.HasStoredToken = func() bool { return true }
 	d.LoadConfig = func() (*config.Config, error) {
-		return &config.Config{
-			GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"},
-		}, nil
+		return &config.Config{Profiles: map[string]config.ProfileConfig{
+			"default": {GrantedScopes: []string{"https://www.googleapis.com/auth/gmail.modify"}},
+		}}, nil
 	}
 	deleteCalled := false
 	d.DeleteToken = func() error { deleteCalled = true; return nil }
@@ -1222,8 +1222,8 @@ func TestRunWithAnnouncesTarget(t *testing.T) {
 	d := baseDeps(t, fs)
 	out := &bytes.Buffer{}
 	d.View = view.NewWithWriters(out, out)
-	d.DescribeTarget = func() (string, config.RefSource, string) {
-		return "google-readonly/default", config.RefSourceConfig, "ada@example.com"
+	d.DescribeTarget = func() (string, string, string) {
+		return "default", "google-readonly/default", "ada@example.com"
 	}
 
 	srcDir := t.TempDir()
@@ -1239,9 +1239,8 @@ func TestRunWithAnnouncesTarget(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"Setting up profile: google-readonly/default (via config.yml credential_ref)",
+		"Setting up profile: default (google-readonly/default)",
 		"Currently holds:    ada@example.com",
-		"init --profile <name>",
 		"Token for google-readonly/default saved to test",
 	} {
 		if !strings.Contains(got, want) {
@@ -1256,8 +1255,8 @@ func TestReauthPromptNamesTarget(t *testing.T) {
 	t.Parallel()
 	fs := newFakeFS()
 	d := baseDeps(t, fs)
-	d.DescribeTarget = func() (string, config.RefSource, string) {
-		return "google-readonly/default", config.RefSourceConfig, "ada@example.com"
+	d.DescribeTarget = func() (string, string, string) {
+		return "default", "google-readonly/default", "ada@example.com"
 	}
 	d.HasStoredToken = func() bool { return true }
 	calls := 0
@@ -1337,17 +1336,16 @@ func TestRunWithRecordsIdentity(t *testing.T) {
 	})
 }
 
-// TestRunWithProfileFlagGuidance: a --profile run ends by telling the user
-// the new profile is NOT active and how to reach it — the whole point of
-// --profile is adding an account without hijacking the default.
+// TestRunWithProfileFlagGuidance: a run ends by telling the user how to reach
+// the profile: every command names it with --profile; nothing is "active".
 func TestRunWithProfileFlagGuidance(t *testing.T) {
 	t.Parallel()
 	fs := newFakeFS()
 	d := baseDeps(t, fs)
 	out := &bytes.Buffer{}
 	d.View = view.NewWithWriters(out, out)
-	d.DescribeTarget = func() (string, config.RefSource, string) {
-		return "google-readonly/work", config.RefSourceFlag, ""
+	d.DescribeTarget = func() (string, string, string) {
+		return "work", "google-readonly/work", ""
 	}
 
 	srcDir := t.TempDir()
@@ -1362,10 +1360,9 @@ func TestRunWithProfileFlagGuidance(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"Setting up profile: google-readonly/work (via --profile flag)",
-		"authenticated but not active",
-		"profiles use work",
-		"--profile work",
+		"Setting up profile: work (google-readonly/work)",
+		"gro --profile work mail search",
+		"gro --profile work me",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)

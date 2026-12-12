@@ -64,9 +64,6 @@ func TestIdentity(t *testing.T) {
 	if id.DirName != "google-readwrite" {
 		t.Errorf("DirName = %q, want google-readwrite", id.DirName)
 	}
-	if id.DefaultRef != "google-readwrite/default" {
-		t.Errorf("DefaultRef = %q, want google-readwrite/default", id.DefaultRef)
-	}
 	if id.ProductName != "grw" {
 		t.Errorf("ProductName = %q, want grw", id.ProductName)
 	}

@@ -15,7 +15,6 @@ func TestSiblingOAuthClientPathForProfileIsProfileScoped(t *testing.T) {
 	t.Cleanup(RegisterForTest)
 	Register(Identity{
 		DirName:           "google-readonly",
-		DefaultRef:        "google-readonly/default",
 		ProductName:       "gro",
 		Scopes:            Scopes(),
 		ScopeDescriptions: ScopeDescriptions(),

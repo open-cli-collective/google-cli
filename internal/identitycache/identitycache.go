@@ -1,6 +1,6 @@
 // Package identitycache caches the verified account email per credential
-// profile, so `profiles list` can show WHICH account each profile holds
-// without a per-profile API call. It is derived data (re-verifiable via the
+// segment, so `init --profile <name>` can say WHICH account a profile holds
+// before it overwrites that profile's token, without an API call. It is derived data (re-verifiable via the
 // Gmail profile any time), so it lives in the OS cache dir via the shared
 // cli-common cache envelope — wiped by `config clear --all`, never
 // authoritative, and deliberately not in the keyring: an email address is
@@ -26,7 +26,7 @@ const (
 	// ttl is nominal: identities never auto-expire (freshness classification
 	// is not consulted on read). Staleness is a display concern carried by
 	// each Entry's VerifiedAt; a wrong cache heals on the next verified init
-	// or `profiles list --check`.
+	// for that profile.
 	ttl = "8760h"
 )
 
@@ -34,8 +34,8 @@ const (
 type Entry struct {
 	// Email is the account address as last verified against the API.
 	Email string `json:"email"`
-	// VerifiedAt is when Email was last confirmed live (init or
-	// `profiles list --check`) — shown so a stale cache reads as stale.
+	// VerifiedAt is when Email was last confirmed live (init), so a stale
+	// cache reads as stale.
 	VerifiedAt time.Time `json:"verified_at"`
 }
 

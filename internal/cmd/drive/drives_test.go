@@ -5,8 +5,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/open-cli-collective/cli-common/statedirtest"
-
 	"github.com/open-cli-collective/google-cli/internal/api/drive"
 	"github.com/open-cli-collective/google-cli/internal/cache"
 	"github.com/open-cli-collective/google-cli/internal/testutil"
@@ -52,7 +50,7 @@ func TestDrivesCommand(t *testing.T) {
 // TestDrivesCommand_RefreshFlagStillForcesFetch pins the deprecation contract:
 // `gro drive drives --refresh` continues to bypass the cache and call the API.
 func TestDrivesCommand_RefreshFlagStillForcesFetch(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	// Prime the cache with a fresh entry — without --refresh, this would be served.
 	c, err := cache.New()
@@ -136,6 +134,7 @@ func TestLooksLikeDriveID(t *testing.T) {
 }
 
 func TestResolveDriveScope(t *testing.T) {
+	hermeticProfile(t)
 	t.Run("returns MyDriveOnly when myDrive flag is true", func(t *testing.T) {
 		mock := &MockDriveClient{}
 
