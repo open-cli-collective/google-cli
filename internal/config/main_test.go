@@ -11,5 +11,8 @@ import (
 // library itself has no built-in identity.
 func TestMain(m *testing.M) {
 	RegisterForTest()
+	if os.Getenv("GRO_TEST_LOCK_HOLDER") == "1" {
+		holdLockAndHang()
+	}
 	os.Exit(m.Run())
 }
