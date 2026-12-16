@@ -53,7 +53,7 @@ https://www.googleapis.com/auth/drive.readonly
 https://www.googleapis.com/auth/drive.metadata
 ```
 
-Gmail settings access supports filters. The broad mail scope is required for permanent deletion; the command defaults to recoverable Trash and gates permanent deletion behind `--permanent --yes`. Calendar scopes support reading and mutating events, the Contacts scope supports reading and mutating contacts and groups, the Drive scopes support reading, uploading, organizing, trashing, restoring, and permanently deleting files, and the profile scope supports `grw me`.
+Gmail settings access supports filters and the vacation responder, which sends automatic replies to incoming senders. The broad mail scope is required for permanent deletion; the command defaults to recoverable Trash and gates permanent deletion behind `--permanent --yes`. Calendar scopes support reading and mutating events, the Contacts scope supports reading and mutating contacts and groups, the Drive scopes support reading, uploading, organizing, trashing, restoring, and permanently deleting files, and the profile scope supports `grw me`.
 
 ## Distribute and verify
 
@@ -62,14 +62,18 @@ Distribute the OAuth client JSON through an access-controlled vault, MDM, or int
 Each user can give the JSON to the setup wizard from a file, clipboard, or terminal paste:
 
 ```bash
-gro init --credentials-file /path/to/oauth-client.json
-gro me
+gro profiles add work
+gro --profile work init --credentials-file /path/to/oauth-client.json
+gro --profile work me
 
-grw init --credentials-file /path/to/oauth-client.json
-grw mail list --max 1
+grw profiles add work
+grw --profile work init --credentials-file /path/to/oauth-client.json
+grw --profile work mail list --max 1
 ```
 
-If one binary is already configured, the other setup wizard can discover and reuse its OAuth client JSON. It does not reuse the token: the user sees a separate consent flow for the other identity and scope set.
+Every command that touches an account takes `--profile <name>`; there is no default profile.
+
+If one binary already has the profile configured, the other binary's setup wizard can discover and reuse that profile's OAuth client JSON. It does not reuse the token: the user sees a separate consent flow for the other identity and scope set.
 
 ## Administration and troubleshooting
 

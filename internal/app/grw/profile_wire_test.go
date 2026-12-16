@@ -4,71 +4,31 @@ import (
 	"strings"
 	"testing"
 
-	cccredstore "github.com/open-cli-collective/cli-common/credstore"
 	"github.com/spf13/cobra"
 
 	"github.com/open-cli-collective/google-cli/internal/config"
 	"github.com/open-cli-collective/google-cli/internal/keychain"
-	"github.com/open-cli-collective/google-cli/internal/rootutil"
+	"github.com/open-cli-collective/google-cli/internal/profiletest"
 )
 
 func resetProfileTestState(t *testing.T) {
 	t.Helper()
 	config.Register(Identity())
-	keychain.SetCredentialRefOverride("", false)
+	keychain.ClearSelection()
 	keychain.SetBackendFlagOverride("", false)
-	for _, name := range []string{rootutil.ProfileFlagName, cccredstore.BackendFlagName} {
-		if f := rootCmd.PersistentFlags().Lookup(name); f != nil {
-			_ = f.Value.Set(f.DefValue)
-			f.Changed = false
-		}
-	}
 	t.Cleanup(func() {
-		keychain.SetCredentialRefOverride("", false)
+		keychain.ClearSelection()
 		keychain.SetBackendFlagOverride("", false)
 		rootCmd.SetArgs(nil)
 	})
 }
 
-func TestProfileSelectionQualifiesGrwService(t *testing.T) {
+// TestRequiredProfile runs the required-profile contract against grw's real
+// command tree, under grw's own keyring service. `grw --profile <name>
+// --no-color mail label …` is how other tools call grw.
+func TestRequiredProfile(t *testing.T) {
 	resetProfileTestState(t)
-
-	probe := &cobra.Command{Use: "probe-profile", RunE: func(*cobra.Command, []string) error { return nil }}
-	rootCmd.AddCommand(probe)
-	t.Cleanup(func() { rootCmd.RemoveCommand(probe) })
-	rootCmd.SetArgs([]string{"probe-profile", "--profile", "work"})
-	if err := rootCmd.Execute(); err != nil {
-		t.Fatalf("Execute: %v", err)
-	}
-	if got, set := keychain.GetCredentialRefOverride(); !set || got != "google-readwrite/work" {
-		t.Errorf("override = (%q, %v), want (google-readwrite/work, true)", got, set)
-	}
-}
-
-func TestInvalidProfileStopsBeforeLeaf(t *testing.T) {
-	resetProfileTestState(t)
-	called := false
-	probe := &cobra.Command{
-		Use: "probe-profile-sentinel",
-		RunE: func(*cobra.Command, []string) error {
-			called = true
-			return nil
-		},
-	}
-	rootCmd.AddCommand(probe)
-	t.Cleanup(func() { rootCmd.RemoveCommand(probe) })
-	rootCmd.SetArgs([]string{"probe-profile-sentinel", "--profile", "bad.profile"})
-
-	err := rootCmd.Execute()
-	if err == nil || !strings.Contains(err.Error(), "--"+rootutil.ProfileFlagName) {
-		t.Fatalf("expected invalid --profile error, got %v", err)
-	}
-	if called {
-		t.Fatal("invalid --profile must stop before the leaf RunE")
-	}
-	if _, set := keychain.GetCredentialRefOverride(); set {
-		t.Fatal("invalid --profile must not record a credential-ref override")
-	}
+	profiletest.Run(t, rootCmd, "grw", "google-readwrite", "label")
 }
 
 func TestNoRefFlagOnRealCommandTree(t *testing.T) {

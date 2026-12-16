@@ -117,6 +117,8 @@ nfpms:
     description: Read-only command-line interface for Google services
     license: MIT
     formats: [deb, rpm, archlinux]
+    # Keep tar entry timestamps aligned with pacman integrity metadata.
+    mtime: "{{ .CommitDate }}"
     bindir: /usr/bin
     contents:
       - src: LICENSE
@@ -130,6 +132,8 @@ nfpms:
     description: Read-write command-line interface for Google services
     license: MIT
     formats: [deb, rpm, archlinux]
+    # Keep tar entry timestamps aligned with pacman integrity metadata.
+    mtime: "{{ .CommitDate }}"
     bindir: /usr/bin
     contents:
       - src: LICENSE
@@ -147,8 +151,8 @@ homebrew_casks:
     binaries: [gro]
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/gro"]
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/gro"]
     caveats: |
       gro has been installed. Run 'gro init' to configure.
       On macOS, your token is stored securely in the system Keychain.
@@ -163,8 +167,8 @@ homebrew_casks:
     binaries: [grw]
     hooks:
       post:
-        install: |
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/grw"]
+        install_steps: |
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/grw"]
     caveats: |
       grw has been installed. Run 'grw init' to configure.
       On macOS, your token is stored securely in the system Keychain.
