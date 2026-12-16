@@ -20,7 +20,7 @@ func TestEnsureCredentials_ReusesSiblingOAuthClient(t *testing.T) {
 	d.Prompter = prompter
 	d.DiscoverSiblingClientJSON = func() (string, string, bool) { return siblingPath, "google-readonly", true }
 
-	if err := ensureCredentials(d, &initOptions{}, credPath); err != nil {
+	if err := ensureCredentialsForRef(d, &initOptions{}, credPath, "google-readonly/default"); err != nil {
 		t.Fatalf("ensureCredentials: %v", err)
 	}
 	if _, ok := fs.files[credPath]; !ok {

@@ -27,6 +27,7 @@ They omit optional 1Password and Passage keyring integrations. Do not use them t
 - Unit and command tests live beside their packages as `*_test.go`.
 - Cross-package structural rules live in `internal/architecture`.
 - End-to-end secret checks live in `internal/noleak`.
+- The required-profile contract (exit 2 without `--profile`, the retired env var refused, profile-free commands, `profiles add|list|rename|remove`) runs against both real command trees from `internal/profiletest`; `internal/e2e` checks the built `gro` binary's exit codes.
 - Reusable assertions, output capture, factory replacement, and fixtures live in `internal/testutil`.
 
 ### Account-backed integration checks
@@ -34,14 +35,16 @@ They omit optional 1Password and Passage keyring integrations. Do not use them t
 These checks use live Google data and are intentionally manual. Use a disposable or controlled account, build first, and authenticate each binary you intend to test:
 
 ```bash
-./bin/gro init
-./bin/gro me
-./bin/gro mail search "is:inbox" --max 1
-./bin/gro calendar today
+./bin/gro profiles add test
+./bin/gro --profile test init
+./bin/gro --profile test me
+./bin/gro --profile test mail search "is:inbox" --max 1
+./bin/gro --profile test calendar today
 
-./bin/grw init
-./bin/grw mail search "is:inbox" --max 1
-./bin/grw mail delete --query "older_than:10y" --dry-run
+./bin/grw profiles add test
+./bin/grw --profile test init
+./bin/grw --profile test mail search "is:inbox" --max 1
+./bin/grw --profile test mail delete --query "older_than:10y" --dry-run
 ```
 
 For mutation checks, begin with `--dry-run`, use known test messages, verify the result in Gmail, and restore trashed messages afterward. Test permanent deletion only with disposable data and explicit `--permanent --yes`. Never run live account checks in the ordinary unit suite.
@@ -63,7 +66,7 @@ The required checks on `main` are `build`, `tidy`, `test`, `lint`, `static-relea
 
 ## Releases
 
-There is one release stream for both binaries. `version.txt` contains the major/minor line (`2.0`), and automatic releases create `v2.0.N` tags. A squash merge to `main` whose final commit begins with `feat:` or `fix:` triggers the automatic release decision when it changes Go source, `go.mod`, `go.sum`, `version.txt`, or `.goreleaser.yaml`. GoReleaser configuration changes therefore ship too; documentation, test, CI, and chore-only merges do not cut a release.
+There is one release stream for both binaries. `version.txt` contains the major/minor line (`3.0`), and automatic releases create `v3.0.N` tags. A squash merge to `main` whose final commit begins with `feat:` or `fix:` triggers the automatic release decision when it changes Go source, `go.mod`, `go.sum`, `version.txt`, or `.goreleaser.yaml`. GoReleaser configuration changes therefore ship too; documentation, test, CI, and chore-only merges do not cut a release.
 
 Each tag publishes both binaries and their platform archives through the shared release automation. Homebrew, Chocolatey, WinGet, and Linux package publication fan out from that release. Follow the [release](https://github.com/open-cli-collective/cli-common/blob/main/docs/release.md) and [distribution](https://github.com/open-cli-collective/cli-common/blob/main/docs/distribution.md) standards rather than duplicating workflow policy here.
 
@@ -81,7 +84,8 @@ and asserts it selects the Keychain backend, which catches a static or mis-tagge
 is published.
 
 `version.txt` holds only `MAJOR.MINOR`; the `major_minor_run_patch` scheme appends the workflow
-run number, so tags are `v2.0.N` and never collide or need a bump commit. The stream starts at
-`2.0` because replacing the public credential selector is a breaking CLI change.
+run number, so tags are `v3.0.N` and never collide or need a bump commit. A breaking CLI change
+bumps the major line: `2.0` replaced the public credential selector, and `3.0` made `--profile`
+required on every command that touches an account (no default profile).
 
 Use a focused branch, run `make check`, and open a pull request. Keep the pull-request title in conventional-commit form because squash merge makes that title the commit on `main` and therefore the release signal.

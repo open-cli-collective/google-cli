@@ -14,10 +14,24 @@ import (
 )
 
 // hermetic isolates the §3.1 7-var env set so os.UserCacheDir /
-// os.UserConfigDir resolve under a per-test temp root on every OS.
+// os.UserConfigDir resolve under a per-test temp root on every OS, and names
+// the profile `default` as --profile default would: the cache is per profile
+// and there is no default to fall back to.
 func hermetic(t *testing.T) {
 	t.Helper()
 	statedirtest.Hermetic(t)
+	if err := keychain.Select("default", "default"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(keychain.ClearSelection)
+}
+
+func TestNewRequiresProfile(t *testing.T) {
+	hermetic(t)
+	keychain.ClearSelection()
+	if _, err := New(); err == nil {
+		t.Fatal("New() with no profile selected succeeded; there is no default profile")
+	}
 }
 
 func TestNew(t *testing.T) {
@@ -72,13 +86,11 @@ func TestCache_GetSetDrives(t *testing.T) {
 
 func TestCacheIsolatedBySelectedProfile(t *testing.T) {
 	hermetic(t)
-	keychain.SetCredentialRefOverride("google-readonly/default", true)
-	t.Cleanup(func() { keychain.SetCredentialRefOverride("", false) })
 	defaultCache, err := New()
 	testutil.NoError(t, err)
 	testutil.NoError(t, defaultCache.SetDrives([]*CachedDrive{{ID: "default", Name: "Default"}}))
 
-	keychain.SetCredentialRefOverride("google-readonly/work", true)
+	_ = keychain.Select("work", "work")
 	workCache, err := New()
 	testutil.NoError(t, err)
 	got, err := workCache.GetDrives()
@@ -86,7 +98,7 @@ func TestCacheIsolatedBySelectedProfile(t *testing.T) {
 	testutil.Nil(t, got)
 	testutil.NoError(t, workCache.SetDrives([]*CachedDrive{{ID: "work", Name: "Work"}}))
 
-	keychain.SetCredentialRefOverride("google-readonly/default", true)
+	_ = keychain.Select("default", "default")
 	got, err = defaultCache.GetDrives()
 	testutil.NoError(t, err)
 	testutil.Len(t, got, 1)

@@ -15,7 +15,6 @@ import (
 	initcmd "github.com/open-cli-collective/google-cli/internal/cmd/init"
 	mail "github.com/open-cli-collective/google-cli/internal/cmd/mail"
 	"github.com/open-cli-collective/google-cli/internal/cmd/me"
-	profilescmd "github.com/open-cli-collective/google-cli/internal/cmd/profiles"
 	refreshcmd "github.com/open-cli-collective/google-cli/internal/cmd/refresh"
 	"github.com/open-cli-collective/google-cli/internal/cmd/setcred"
 	"github.com/open-cli-collective/google-cli/internal/rootutil"
@@ -37,8 +36,10 @@ events, Google Contacts, and Google Drive files. Organizational operations
 include labeling, archiving, starring, RSVP, and group management. No send,
 delete, or trash operations are possible.
 
-To get started, run:
-  gro init
+Every command that touches an account needs --profile <name>; there is no
+default profile. To get started, run:
+  gro profiles add work
+  gro --profile work init
 
 This will guide you through OAuth setup for Google API access.`,
 	Version: version.Version,
@@ -55,10 +56,9 @@ func WireBackendSelection(cmd *cobra.Command) error {
 	return rootutil.WireBackendSelection(cmd)
 }
 
-// WireCredentialRefSelection is a thin wrapper over rootutil (see
-// WireBackendSelection).
-func WireCredentialRefSelection(cmd *cobra.Command) error {
-	return rootutil.WireCredentialRefSelection(cmd)
+// SelectProfile is a thin wrapper over rootutil (see WireBackendSelection).
+func SelectProfile(cmd *cobra.Command) error {
+	return rootutil.SelectProfile(cmd)
 }
 
 // Execute runs the root command with a background context
@@ -68,11 +68,12 @@ func Execute() {
 
 // ExecuteContext runs the root command with the given context. os.Exit stays
 // strictly AFTER RunWithMigrationNotice returns so its deferred migration flush
-// is never skipped by the exit.
+// is never skipped by the exit. A missing, unknown or refused --profile exits
+// 2; any other error exits 1.
 func ExecuteContext(ctx context.Context) {
 	if err := rootutil.RunWithMigrationNotice(ctx, rootCmd); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(rootutil.ExitCode(err))
 	}
 }
 
@@ -80,13 +81,14 @@ func init() {
 	// Set custom version template to include commit and build date
 	rootCmd.SetVersionTemplate("gro " + version.Info() + "\n")
 
-	// Global flags (verbose, no-color, backend, profile)
+	// Global flags (verbose, no-color, backend), then the required --profile
+	// and the `profiles` command.
 	rootutil.AddGlobalFlags(rootCmd, &verbose, &noColor)
+	rootutil.AttachProfiles(rootCmd, "gro")
 
 	// Register commands
 	rootCmd.AddCommand(initcmd.NewCommand())
 	rootCmd.AddCommand(config.NewCommand())
-	rootCmd.AddCommand(profilescmd.NewCommand())
 	rootCmd.AddCommand(setcred.NewCmd())
 	rootCmd.AddCommand(me.NewCommand())
 	rootCmd.AddCommand(mail.NewCommand())

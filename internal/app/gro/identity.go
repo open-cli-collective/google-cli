@@ -1,5 +1,5 @@
 // Package gro declares google-readonly's CLI identity: the config/
-// keyring directory name, default credential ref, product name, and the exact
+// keyring directory name, product name, and the exact
 // OAuth scope set (with human descriptions) this CLI requests. It is the single
 // place that defines what makes this binary "gro".
 //
@@ -52,7 +52,6 @@ var ScopeDescriptions = map[string]string{
 func Identity() config.Identity {
 	return config.Identity{
 		DirName:           "google-readonly",
-		DefaultRef:        "google-readonly/default",
 		ProductName:       "gro",
 		Scopes:            Scopes,
 		ScopeDescriptions: ScopeDescriptions,

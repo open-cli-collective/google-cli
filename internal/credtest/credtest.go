@@ -45,10 +45,7 @@ func Setup(t *testing.T) string {
 	// Derive the keyring backend/passphrase env-var names from the registered
 	// service so the helper tracks whichever CLI is under test (e.g.
 	// GOOGLE_READONLY_* or GOOGLE_READWRITE_*) instead of hard-coding one.
-	service, _, err := credstore.ParseRef(config.DefaultCredentialRef)
-	if err != nil {
-		t.Fatalf("credtest.Setup: parse default ref %q: %v", config.DefaultCredentialRef, err)
-	}
+	service := config.ServiceName()
 	backendEnv := credstore.BackendEnvVar(service)
 	passphraseEnv := strings.TrimSuffix(backendEnv, "_KEYRING_BACKEND") + "_KEYRING_PASSPHRASE"
 	t.Setenv(backendEnv, "file")

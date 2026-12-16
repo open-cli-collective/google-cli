@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,7 @@ func TestBuiltCLIProfileStateIsHermetic(t *testing.T) {
 	}
 	runtimeEnv := hermeticEnv(configHome, cacheHome, tmp)
 
-	defaultStatus := showCLI(t, bin, runtimeEnv, "--backend=file", "config", "show", "--json")
+	defaultStatus := showCLI(t, bin, runtimeEnv, "--backend=file", "--profile", "default", "config", "show", "--json")
 	workStatus := showCLI(t, bin, runtimeEnv, "--backend=file", "--profile", "work", "config", "show", "--json")
 	if defaultStatus.OAuthClientFingerprint == "" || workStatus.OAuthClientFingerprint == "" || defaultStatus.OAuthClientFingerprint == workStatus.OAuthClientFingerprint {
 		t.Fatalf("profile fingerprints = %q and %q, want distinct non-empty values", defaultStatus.OAuthClientFingerprint, workStatus.OAuthClientFingerprint)
@@ -64,9 +65,28 @@ func TestBuiltCLIProfileStateIsHermetic(t *testing.T) {
 	if got := workStatus.GrantedScopes; len(got) != 1 || got[0] != "work-scope" {
 		t.Fatalf("work scopes = %v, want [work-scope]", got)
 	}
-	unconfigured := showCLI(t, bin, runtimeEnv, "--backend=file", "--profile", "other", "config", "show", "--json")
-	if unconfigured.OAuthClientPresent || unconfigured.OAuthClientFingerprint != "" || unconfigured.OAuthClientPath != "" {
-		t.Fatalf("unconfigured profile exposed active client: %+v", unconfigured)
+	// An unconfigured profile is refused before any keyring work (exit 2),
+	// naming the configured ones; it never borrows another profile's client.
+	out, code := runCLI(t, bin, runtimeEnv, "--backend=file", "--profile", "other", "config", "show", "--json")
+	if code != 2 || !strings.Contains(out, `no profile "other"`) || !strings.Contains(out, "default, work") {
+		t.Fatalf("--profile other: exit %d, output:\n%s", code, out)
+	}
+	// No --profile: exit 2 listing the profiles; the retired credential_ref
+	// in config.yml picks nothing.
+	out, code = runCLI(t, bin, runtimeEnv, "--backend=file", "config", "show", "--json")
+	if code != 2 || !strings.Contains(out, "needs --profile") || !strings.Contains(out, "profiles: default, work") {
+		t.Fatalf("no --profile: exit %d, output:\n%s", code, out)
+	}
+	// The retired env var is refused by name.
+	envWithRef := append(append([]string(nil), runtimeEnv...), "GOOGLE_READONLY_CREDENTIAL_REF=google-readonly/work")
+	out, code = runCLI(t, bin, envWithRef, "--backend=file", "config", "show", "--json")
+	if code != 2 || !strings.Contains(out, "GOOGLE_READONLY_CREDENTIAL_REF is no longer read") {
+		t.Fatalf("retired env var: exit %d, output:\n%s", code, out)
+	}
+	// Profile-free commands need no --profile.
+	out, code = runCLI(t, bin, runtimeEnv, "profiles", "list")
+	if code != 0 || out != "default\nwork\n" {
+		t.Fatalf("profiles list: exit %d, output:\n%s", code, out)
 	}
 
 	cacheBase := cacheHome
@@ -85,6 +105,22 @@ func TestBuiltCLIProfileStateIsHermetic(t *testing.T) {
 	if defaultFresh != "fresh" || workMiss != "uninitialized" {
 		t.Fatalf("cache status = default %q, work %q; want fresh/uninitialized", defaultFresh, workMiss)
 	}
+}
+
+// runCLI runs the built binary and returns its combined output and exit code.
+func runCLI(t *testing.T, bin string, env []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Env = env
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) {
+			t.Fatalf("gro %s: %v", strings.Join(args, " "), err)
+		}
+		return string(output), ee.ExitCode()
+	}
+	return string(output), 0
 }
 
 type status struct {

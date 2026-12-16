@@ -35,7 +35,6 @@ func TestGetOAuthConfigForRefUsesExactProfileClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := config.SaveConfig(&config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {OAuthClientPath: defaultPath, GrantedScopes: []string{"default-scope"}},
 			"work":    {OAuthClientPath: workPath, GrantedScopes: []string{"work-scope"}},
@@ -95,7 +94,6 @@ func TestGetHTTPClientForRefUsesMatchingOAuthClientOnRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := config.SaveConfig(&config.Config{
-		CredentialRef: config.DefaultCredentialRef,
 		Profiles: map[string]config.ProfileConfig{
 			"default": {OAuthClientPath: defaultPath},
 			"work":    {OAuthClientPath: workPath},
@@ -270,8 +268,8 @@ func TestCheckScopesMigration_MissingScope(t *testing.T) {
 	if msg == "" {
 		t.Fatal("expected non-empty message")
 	}
-	if !strings.Contains(msg, "gro init") {
-		t.Errorf("expected message to mention 'gro init', got %q", msg)
+	if !strings.Contains(msg, "gro --profile <name> init") {
+		t.Errorf("expected message to mention 'gro --profile <name> init', got %q", msg)
 	}
 	if !strings.Contains(msg, "Gmail Modify") {
 		t.Errorf("expected message to mention 'Gmail Modify', got %q", msg)

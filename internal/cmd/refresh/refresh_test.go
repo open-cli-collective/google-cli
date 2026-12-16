@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/open-cli-collective/cli-common/statedirtest"
-
 	"github.com/open-cli-collective/google-cli/internal/api/drive"
 	"github.com/open-cli-collective/google-cli/internal/cache"
 	"github.com/open-cli-collective/google-cli/internal/testutil"
@@ -38,7 +36,7 @@ func (p *panickingFactory) factory(_ context.Context) (DriveLister, error) {
 }
 
 func TestRefresh_StatusDoesNotInvokeClientFactory(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	pf := &panickingFactory{}
 	cmd := newCommandWithDeps(pf.factory)
@@ -56,7 +54,7 @@ func TestRefresh_StatusDoesNotInvokeClientFactory(t *testing.T) {
 }
 
 func TestRefresh_DoesInvokeClientFactory(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	stub := &stubLister{drives: []*drive.SharedDrive{{ID: "0A1", Name: "Eng"}}}
 	factoryCalls := 0
@@ -80,7 +78,7 @@ func TestRefresh_DoesInvokeClientFactory(t *testing.T) {
 }
 
 func TestRefresh_Status_Fresh(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	// Prime the cache with a fresh write.
 	c, err := cache.New()
@@ -101,7 +99,7 @@ func TestRefresh_Status_Fresh(t *testing.T) {
 }
 
 func TestRefresh_Status_JSONEnvelope(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	cmd := newCommandWithDeps((&panickingFactory{}).factory)
 	cmd.SetArgs([]string{"--status", "--json"})
@@ -130,7 +128,7 @@ func TestRefresh_Status_JSONEnvelope(t *testing.T) {
 }
 
 func TestRefresh_JSONEnvelope_Success(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	stub := &stubLister{drives: []*drive.SharedDrive{{ID: "0A1", Name: "Eng"}}}
 	cmd := newCommandWithDeps(func(_ context.Context) (DriveLister, error) { return stub, nil })
@@ -161,7 +159,7 @@ func TestRefresh_JSONEnvelope_Success(t *testing.T) {
 }
 
 func TestRefresh_PositionalArgs(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	stub := &stubLister{drives: []*drive.SharedDrive{{ID: "0A1", Name: "Eng"}}}
 	cmd := newCommandWithDeps(func(_ context.Context) (DriveLister, error) { return stub, nil })
@@ -177,7 +175,7 @@ func TestRefresh_PositionalArgs(t *testing.T) {
 }
 
 func TestRefresh_UnknownResource(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	cmd := newCommandWithDeps((&panickingFactory{}).factory)
 	cmd.SetArgs([]string{"unknown"})
@@ -193,7 +191,7 @@ func TestRefresh_UnknownResource(t *testing.T) {
 }
 
 func TestRefresh_PropagatesListError(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	stub := &stubLister{err: errors.New("boom")}
 	cmd := newCommandWithDeps(func(_ context.Context) (DriveLister, error) { return stub, nil })
@@ -212,7 +210,7 @@ func TestRefresh_PropagatesListError(t *testing.T) {
 }
 
 func TestRefresh_FactoryConstructionError(t *testing.T) {
-	statedirtest.Hermetic(t)
+	hermeticProfile(t)
 
 	factoryErr := errors.New("auth required")
 	cmd := newCommandWithDeps(func(_ context.Context) (DriveLister, error) { return nil, factoryErr })

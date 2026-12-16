@@ -9,7 +9,7 @@ import (
 )
 
 // passphraseEnvVar is the §1.4 named exception: <SERVICE>_KEYRING_PASSPHRASE,
-// SERVICE being the upper-snake-cased service segment of the credential_ref
+// SERVICE being the upper-snake-cased service segment of the credential ref
 // (google-readonly -> GOOGLE_READONLY_KEYRING_PASSPHRASE). Service segments
 // are [A-Za-z0-9_-], so only '-' needs translating.
 func passphraseEnvVar(service string) string {

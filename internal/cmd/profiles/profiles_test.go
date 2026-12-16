@@ -2,19 +2,17 @@ package profiles
 
 import (
 	"bytes"
-	"context"
 	"errors"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
 
+	"github.com/open-cli-collective/cli-common/profile"
+
 	"github.com/open-cli-collective/google-cli/internal/config"
 	"github.com/open-cli-collective/google-cli/internal/credtest"
-	"github.com/open-cli-collective/google-cli/internal/identitycache"
 	"github.com/open-cli-collective/google-cli/internal/keychain"
 )
 
@@ -23,318 +21,257 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// capture redirects os.Stdout for f (the command prints with fmt.Printf).
-func capture(t *testing.T, f func()) string {
+func seedToken(t *testing.T, ref string) {
 	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	orig := os.Stdout
-	os.Stdout = w
-	done := make(chan string, 1)
-	go func() { var b bytes.Buffer; _, _ = io.Copy(&b, r); done <- b.String() }()
-	func() {
-		defer func() {
-			os.Stdout = orig
-			_ = w.Close()
-		}()
-		f()
-	}()
-	return <-done
-}
-
-// seedToken stores a token under the given profile of the test service.
-func seedToken(t *testing.T, profile string) {
-	t.Helper()
-	st, err := keychain.OpenRef("google-readonly/" + profile)
+	st, err := keychain.OpenRef(ref)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if err := st.SetToken(&oauth2.Token{AccessToken: "A-" + profile, RefreshToken: "R"}); err != nil {
+	if err := st.SetToken(&oauth2.Token{AccessToken: "A", RefreshToken: "R"}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func withVerify(t *testing.T, f func(ctx context.Context, ref string) (string, error)) {
+func hasToken(t *testing.T, ref string) bool {
 	t.Helper()
-	orig := VerifyRef
-	VerifyRef = f
-	t.Cleanup(func() { VerifyRef = orig })
-}
-
-func TestNewCommandSurface(t *testing.T) {
-	cmd := NewCommand()
-	if cmd.Use != "profiles" {
-		t.Errorf("Use = %q, want profiles", cmd.Use)
-	}
-	var names []string
-	for _, c := range cmd.Commands() {
-		names = append(names, c.Name())
-	}
-	for _, want := range []string{"list", "use"} {
-		found := false
-		for _, n := range names {
-			if n == want {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("missing subcommand %q (have %v)", want, names)
-		}
-	}
-}
-
-func TestListFlags(t *testing.T) {
-	cmd := newListCommand()
-	if f := cmd.Flags().Lookup("json"); f == nil || f.Shorthand != "j" {
-		t.Errorf("expected --json/-j flag, got %+v", f)
-	}
-	if f := cmd.Flags().Lookup("check"); f == nil {
-		t.Error("expected --check flag")
-	}
-}
-
-// TestRunList_ListsStoredProfiles is the headline behavior: every stored
-// profile visible in one command, active one marked, no keychain dumping.
-func TestRunList_ListsStoredProfiles(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-	seedToken(t, "work")
-
-	out := capture(t, func() {
-		if err := runList(context.Background(), false, false); err != nil {
-			t.Errorf("runList: %v", err)
-		}
-	})
-
-	for _, want := range []string{"default", "work", "present", "Active: google-readonly/default", "profiles use"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-	// The active row carries the '*' marker.
-	activeMarked := false
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "*") && strings.Contains(line, "default") {
-			activeMarked = true
-		}
-	}
-	if !activeMarked {
-		t.Errorf("active profile not marked with '*':\n%s", out)
-	}
-}
-
-// TestRunList_FreshInstall shows the active (default) profile even before any
-// token exists, with the init hint — a fresh user must not see an empty
-// table with no way forward.
-func TestRunList_FreshInstall(t *testing.T) {
-	credtest.Setup(t)
-
-	out := capture(t, func() {
-		if err := runList(context.Background(), false, false); err != nil {
-			t.Errorf("runList: %v", err)
-		}
-	})
-
-	for _, want := range []string{"default", "missing", "init"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestRunList_ShowsCachedEmail proves the resolved-account column comes from
-// the identity cache without any API call.
-func TestRunList_ShowsCachedEmail(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-	if err := identitycache.Put("default", "user@example.com"); err != nil {
-		t.Fatal(err)
-	}
-
-	out := capture(t, func() {
-		if err := runList(context.Background(), false, false); err != nil {
-			t.Errorf("runList: %v", err)
-		}
-	})
-	if !strings.Contains(out, "user@example.com") {
-		t.Errorf("output missing cached email:\n%s", out)
-	}
-}
-
-func TestRunList_JSON(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-
-	out := capture(t, func() {
-		if err := runList(context.Background(), true, false); err != nil {
-			t.Errorf("runList: %v", err)
-		}
-	})
-	for _, want := range []string{`"profile": "default"`, `"ref": "google-readonly/default"`, `"active": true`, `"token_present": true`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("JSON missing %q:\n%s", want, out)
-		}
-	}
-}
-
-// TestRunList_Check is the incident scenario: one stale profile, one healthy.
-// --check must say so per profile and cache the healthy one's email.
-func TestRunList_Check(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-	seedToken(t, "work")
-	seedToken(t, "broken")
-
-	seen := map[string]int{}
-	withVerify(t, func(_ context.Context, ref string) (string, error) {
-		seen[ref]++
-		switch ref {
-		case "google-readonly/default":
-			return "", &oauth2.RetrieveError{
-				Response:         &http.Response{StatusCode: http.StatusBadRequest},
-				ErrorCode:        "invalid_grant",
-				ErrorDescription: "Token has been expired or revoked.",
-			}
-		case "google-readonly/work":
-			return "work@example.com", nil
-		default:
-			return "", errors.New("dial tcp: connection refused\nsecond line noise")
-		}
-	})
-
-	out := capture(t, func() {
-		if err := runList(context.Background(), false, true); err != nil {
-			t.Errorf("runList: %v", err)
-		}
-	})
-
-	for _, want := range []string{"expired or revoked", "ok", "error: dial tcp: connection refused", "work@example.com"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "second line noise") {
-		t.Errorf("multi-line error leaked past firstLine:\n%s", out)
-	}
-	for _, ref := range []string{"google-readonly/default", "google-readonly/work", "google-readonly/broken"} {
-		if seen[ref] != 1 {
-			t.Errorf("--check verified %q %d times, want exactly once", ref, seen[ref])
-		}
-	}
-	// Healthy check must refresh the identity cache.
-	if got := identitycache.Load()["work"].Email; got != "work@example.com" {
-		t.Errorf("identity cache after check = %q, want work@example.com", got)
-	}
-}
-
-func TestRunUse_SwitchesActiveProfile(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-	seedToken(t, "work")
-
-	out := capture(t, func() {
-		if err := runUse("work"); err != nil {
-			t.Errorf("runUse: %v", err)
-		}
-	})
-	if !strings.Contains(out, "Active profile is now google-readonly/work.") {
-		t.Errorf("missing confirmation:\n%s", out)
-	}
-
-	cfg, err := config.LoadConfigForRuntime()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.CredentialRef != "google-readonly/work" {
-		t.Errorf("credential_ref = %q, want google-readonly/work", cfg.CredentialRef)
-	}
-	// Switching must not touch the previous profile's token.
-	st, err := keychain.OpenRef("google-readonly/default")
+	st, err := keychain.OpenRef(ref)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	if has, _ := st.HasToken(); !has {
-		t.Error("switching away removed the previous profile's token")
+	ok, err := st.HasToken()
+	if err != nil {
+		t.Fatal(err)
 	}
+	return ok
 }
 
-// TestRunUse_MissingTokenWarnsButProceeds pins the add-second-account flow:
-// `use work` then `init`. The warning names existing profiles so a typo is
-// visible immediately.
-func TestRunUse_MissingTokenWarnsButProceeds(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-
-	out := capture(t, func() {
-		if err := runUse("wrk"); err != nil {
-			t.Errorf("runUse: %v", err)
-		}
-	})
-	for _, want := range []string{"no token is stored for google-readonly/wrk", "Existing profiles: default", "init"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output missing %q:\n%s", want, out)
-		}
-	}
-	cfg, _ := config.LoadConfigForRuntime()
-	if cfg.CredentialRef != "google-readonly/wrk" {
-		t.Errorf("credential_ref = %q, want google-readonly/wrk", cfg.CredentialRef)
-	}
-}
-
-func TestRunUse_AlreadyActive(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "default")
-
-	out := capture(t, func() {
-		if err := runUse("default"); err != nil {
-			t.Errorf("runUse: %v", err)
-		}
-	})
-	if !strings.Contains(out, "already the active profile") {
-		t.Errorf("expected already-active message:\n%s", out)
-	}
-}
-
-func TestRunUse_FullRefSameService(t *testing.T) {
-	credtest.Setup(t)
-	seedToken(t, "work")
-
-	if err := runUseQuiet(t, "google-readonly/work"); err != nil {
-		t.Fatalf("runUse(full ref): %v", err)
-	}
-	cfg, _ := config.LoadConfigForRuntime()
-	if cfg.CredentialRef != "google-readonly/work" {
-		t.Errorf("credential_ref = %q, want google-readonly/work", cfg.CredentialRef)
-	}
-}
-
-func TestRunUse_CrossServiceRefRejected(t *testing.T) {
-	credtest.Setup(t)
-
-	err := runUseQuiet(t, "google-readwrite/work")
-	if err == nil || !strings.Contains(err.Error(), "google-readwrite") {
-		t.Fatalf("expected cross-service rejection, got %v", err)
-	}
-}
-
-func TestRunUse_InvalidProfileRejected(t *testing.T) {
-	credtest.Setup(t)
-
-	err := runUseQuiet(t, "bad.profile")
-	if err == nil {
-		t.Fatal("expected invalid-profile error")
-	}
-}
-
-// runUseQuiet runs runUse with stdout swallowed (these cases assert on error
-// or config state, not output).
-func runUseQuiet(t *testing.T, arg string) error {
+func saveProfiles(t *testing.T, profiles map[string]config.ProfileConfig) {
 	t.Helper()
-	var err error
-	capture(t, func() { err = runUse(arg) })
-	return err
+	if err := config.SaveConfig(&config.Config{Profiles: profiles}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loadNames(t *testing.T) string {
+	t.Helper()
+	names, err := Host{}.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(names, ",")
+}
+
+// TestListReadsConfigOnly: the list is config.yml's profiles, never the
+// keyring's (a token with no config entry is not a profile).
+func TestListReadsConfigOnly(t *testing.T) {
+	credtest.Setup(t)
+	if got := loadNames(t); got != "" {
+		t.Fatalf("fresh install lists %q", got)
+	}
+	seedToken(t, "google-readonly/stray")
+	saveProfiles(t, map[string]config.ProfileConfig{"work": {}, "home": {}})
+	if got := loadNames(t); got != "home,work" {
+		t.Fatalf("List = %q, want home,work", got)
+	}
+}
+
+func TestAddKeepsOtherState(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{
+		"work": {OAuthClientPath: "/clients/work.json", GrantedScopes: []string{"s"}},
+	})
+	if err := (Host{}).Add("home"); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Host{}).Add("home"); !errors.Is(err, profile.ErrProfile) {
+		t.Fatalf("second Add err = %v, want a profile usage error", err)
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Profiles["work"].OAuthClientPath; got != "/clients/work.json" {
+		t.Errorf("work client = %q", got)
+	}
+	if _, ok := cfg.Profiles["home"]; !ok {
+		t.Error("home not added")
+	}
+}
+
+// TestRenameKeepsSegmentAndState: config moves, the token does not.
+func TestRenameKeepsSegmentAndState(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{
+		"default": {OAuthClientPath: "/clients/default.json", GrantedScopes: []string{"s"}},
+	})
+	seedToken(t, "google-readonly/default")
+
+	var note bytes.Buffer
+	origStderr := Stderr
+	Stderr = &note
+	t.Cleanup(func() { Stderr = origStderr })
+	if err := (Host{}).Rename("default", "work"); err != nil {
+		t.Fatal(err)
+	}
+	// The person is told the rename is invisible to an older release.
+	if !strings.Contains(note.String(), "before 3.0") || !strings.Contains(note.String(), "profiles rename work default") {
+		t.Errorf("rename note = %q, want the downgrade warning", note.String())
+	}
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Profiles["work"]
+	if got.CredentialProfile != "default" || got.OAuthClientPath != "/clients/default.json" {
+		t.Fatalf("work = %+v, want credential_profile default and the old client", got)
+	}
+	seg, err := cfg.ProfileSet().Segment("work", "gro")
+	if err != nil || seg != "default" {
+		t.Fatalf("Segment(work) = %q, %v; want default", seg, err)
+	}
+	// Per-profile state is still found through the ref (by segment).
+	if p := cfg.OAuthClientPathForRef("google-readonly/default"); p != "/clients/default.json" {
+		t.Errorf("OAuthClientPathForRef(default segment) = %q", p)
+	}
+	if !hasToken(t, "google-readonly/default") {
+		t.Fatal("rename touched the token")
+	}
+	// Renaming back clears the pointer, and there is nothing to warn about.
+	note.Reset()
+	if err := (Host{}).Rename("work", "default"); err != nil {
+		t.Fatal(err)
+	}
+	if note.Len() != 0 {
+		t.Errorf("rename back printed %q, want nothing", note.String())
+	}
+	cfg, _ = config.LoadConfig()
+	if cfg.Profiles["default"].CredentialProfile != "" {
+		t.Errorf("rename back kept credential_profile %q", cfg.Profiles["default"].CredentialProfile)
+	}
+}
+
+func TestRemoveDeletesTokenUnderSegmentThenEntry(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"default": {}, "home": {}})
+	seedToken(t, "google-readonly/default")
+	seedToken(t, "google-readonly/home")
+	if err := (Host{}).Rename("default", "work"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := (Host{}).Remove("work"); err != nil {
+		t.Fatal(err)
+	}
+	if hasToken(t, "google-readonly/default") {
+		t.Error("the removed profile's token (under its segment) is still stored")
+	}
+	if !hasToken(t, "google-readonly/home") {
+		t.Error("another profile's token was deleted")
+	}
+	if got := loadNames(t); got != "home" {
+		t.Errorf("profiles = %q, want home", got)
+	}
+	if err := (Host{}).Remove("work"); !errors.Is(err, profile.ErrProfile) {
+		t.Errorf("second Remove err = %v, want unknown-profile usage error", err)
+	}
+}
+
+// TestRemoveKeepsEntryWhenDeleteFails: credentials go first, so a failed
+// delete leaves the profile listed and a re-run finishes the job.
+func TestRemoveKeepsEntryWhenDeleteFails(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	var deleted string
+	DeleteCredentials = func(ref string) error {
+		deleted = ref
+		return errors.New("keyring locked")
+	}
+	if err := (Host{}).Remove("home"); err == nil || !strings.Contains(err.Error(), "keyring locked") {
+		t.Fatalf("Remove err = %v, want the delete failure", err)
+	}
+	if deleted != "google-readonly/home" {
+		t.Errorf("deleted %q, want google-readonly/home", deleted)
+	}
+	if got := loadNames(t); got != "home" {
+		t.Errorf("profiles = %q, want home still listed", got)
+	}
+	DeleteCredentials = orig
+	if err := (Host{}).Remove("home"); err != nil {
+		t.Fatalf("re-run with no stored token: %v", err)
+	}
+	if got := loadNames(t); got != "" {
+		t.Errorf("profiles = %q, want none", got)
+	}
+}
+
+// TestRemoveDeletesCredentialsOutsideTheLock: the keyring delete (which can
+// wait on a Keychain or passphrase prompt) runs without the config lock, so
+// another writer can commit meanwhile and is kept.
+func TestRemoveDeletesCredentialsOutsideTheLock(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "work": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		// Would wait out the lock (and fail) if Remove still held it.
+		return config.UpdateConfig(func(c *config.Config) error { return c.ProfileSet().Add("other") })
+	}
+	if err := (Host{}).Remove("home"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadNames(t); got != "other,work" {
+		t.Errorf("profiles = %q, want other,work", got)
+	}
+}
+
+// TestRemoveRefusesAProfileChangedMeanwhile: when another invocation
+// removed the profile and renamed a different one onto its name while its
+// credentials were being deleted, the entry now holds another account's
+// segment and is not removed.
+func TestRemoveRefusesAProfileChangedMeanwhile(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "q": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		return config.UpdateConfig(func(c *config.Config) error {
+			set := c.ProfileSet()
+			if _, err := set.Remove("home", "gro"); err != nil {
+				return err
+			}
+			return set.Rename("q", "home", "gro")
+		})
+	}
+	err := (Host{}).Remove("home")
+	if err == nil || !strings.Contains(err.Error(), "changed while it was being removed") {
+		t.Fatalf("Remove err = %v, want a changed-meanwhile refusal", err)
+	}
+	if got := loadNames(t); got != "home" {
+		t.Errorf("profiles = %q, want home (segment q) kept", got)
+	}
+}
+
+// TestRemoveOfAProfileRemovedMeanwhileSucceeds: another invocation that
+// removed the same profile first leaves nothing to do.
+func TestRemoveOfAProfileRemovedMeanwhileSucceeds(t *testing.T) {
+	credtest.Setup(t)
+	saveProfiles(t, map[string]config.ProfileConfig{"home": {}, "work": {}})
+	orig := DeleteCredentials
+	t.Cleanup(func() { DeleteCredentials = orig })
+	DeleteCredentials = func(string) error {
+		return config.UpdateConfig(func(c *config.Config) error {
+			_, err := c.ProfileSet().Remove("home", "gro")
+			return err
+		})
+	}
+	if err := (Host{}).Remove("home"); err != nil {
+		t.Fatalf("Remove = %v, want success", err)
+	}
+	if got := loadNames(t); got != "work" {
+		t.Errorf("profiles = %q, want work", got)
+	}
 }
