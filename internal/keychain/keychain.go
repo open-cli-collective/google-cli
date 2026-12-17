@@ -155,7 +155,9 @@ func openWith(cfg *config.Config, sel Selection, overwrite, runMigration bool) (
 		return nil, fmt.Errorf("invalid credential ref %q: %w", sel.Ref, err)
 	}
 
-	opts := &credstore.Options{AllowedKeys: allowedKeys}
+	// Each refresh resets the macOS partition list to this binary's identity.
+	// Use the same reader and writer so the next run can read the rotated token.
+	opts := &credstore.Options{AllowedKeys: allowedKeys, KeychainNativeReads: true}
 	// Bind the --backend flag (from the cobra layer, recorded by
 	// root.WireBackendSelection) and cfg.Keyring.Backend together at one
 	// site. Flag-side precedence wins over config; both are validated by

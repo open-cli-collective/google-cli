@@ -99,6 +99,11 @@ A profile named `default` is an ordinary profile: name it with `--profile defaul
 
 The token is stored under `<service>/<credential segment>` (`google-readonly/work`, `google-readwrite/work`). The segment is the profile's name unless the profile was renamed after it signed in. `credential_profile` is forward-only: a release from before 3.0 reads a renamed profile under its new name and finds no token, so before downgrading, rename the profile back to its segment. `profiles rename` prints this when it records `credential_profile`.
 
+On macOS, each CLI reads and refreshes its tokens under its own Keychain identity.
+Before running unattended jobs, run `gro --profile <name> me` or
+`grw --profile <name> me` interactively for each profile you use. An existing
+token or a CLI upgrade may require **Always Allow** for the corresponding binary.
+
 A token stored before profiles existed (token.json, or the old login Keychain item) migrates only into the profile `default`. If another profile finds no token while such a token is still on disk, the error says so: run `gro profiles add default` if needed, `gro --profile default config test`, then `gro profiles rename default <name>`.
 
 ## Documentation
