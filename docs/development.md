@@ -14,6 +14,8 @@ make test-cover-check
 
 `make build` writes both binaries to `bin/`. `make check` runs module tidiness, lint, the race-enabled test suite, and both builds. `make test-cover-check` runs the race-enabled suite with coverage and enforces the 60% floor.
 
+On macOS outside CI, `make build` signs `gro` and `grw` with your Apple Development certificate as `org.open-cli-collective.gro`, `org.open-cli-collective.grw`, so a rebuilt binary keeps its own Keychain access (native reads, writes and deletes) instead of asking again. Set `LOCAL_CODESIGN=0` to skip it or `LOCAL_CODESIGN_IDENTITY` to pick a certificate by name or SHA-1 when you have several. A signed build inherits the Keychain grant you gave earlier builds, so build a branch you have not reviewed with `go build -tags=keyring_no1password,keyring_nopassage -o bin/gro ./cmd/gro` (and the same for grw), which uses the same keyring tags but never signs and takes no flags from the branch's Makefile (its version reads as the default); `LOCAL_CODESIGN=0 make build` also skips signing, but only a Makefile you trust honors it. See cli-common [distribution.md](https://github.com/open-cli-collective/cli-common/blob/main/docs/distribution.md).
+
 The Makefile exports these build tags for local and CI work:
 
 ```text
